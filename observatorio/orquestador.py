@@ -41,6 +41,14 @@ from observatorio.plan_extraccion import (
 )
 from observatorio.scraper.base import Consulta
 from observatorio.scraper.http import FuenteBloqueada, explicar_error
+from observatorio.scraper.linkedin_consultas import (
+    DEFAULT_TERMINOS_POR_GRUPO,
+    DEFAULT_UBICACION_BUSQUEDA,
+    clave_ubicacion_regional,
+    expresion_keywords_linkedin,
+    parsear_grupo_terminos,
+    serializar_grupo,
+)
 
 from observatorio.normas_corrida import NOMBRES_FUENTE, normalizar_corte, normalizar_semestre
 from observatorio.cupos_guardadas import (
@@ -104,16 +112,12 @@ def contar_crudas_fuente_carrera(s: Session, id_ejecucion: str, fuente: str, car
 
 
 def crear_extractor(fuente: str, cfg_fuente: dict):
-    from observatorio.config import ajustes
-
     retraso = tuple(cfg_fuente.get("retraso_segundos") or (2.0, 4.0))
-    # Proxies del entorno (PROXIES) para JobSpy y el cliente HTTP del lector propio
-    proxies = ajustes().proxies or None
     if fuente == "linkedin":
         from observatorio.scraper.linkedin import LinkedIn
 
         retraso_li = tuple(cfg_fuente.get("retraso_segundos") or (4.0, 8.0))
-        return LinkedIn(retraso=retraso_li, proxies=proxies)
+        return LinkedIn(retraso=retraso_li)
     if fuente == "indeed":
         from observatorio.scraper.jobspy_fuentes import Indeed
         return Indeed(retraso=retraso)
@@ -274,20 +278,34 @@ def crear_particiones(s: Session, ejec: Ejecucion, fuentes: list[str], terminos,
         con_tope = not mini and not extra_por_carrera and not ronda_cupo_extra and cupo is not None and int(cupo) > 0
         factor = max(1, int(cfg.get("factor_consultas", FACTOR_CONSULTAS)))
         colas: dict[str, list] = {}
+        li_region = DEFAULT_UBICACION_BUSQUEDA
+        li_grupo = DEFAULT_TERMINOS_POR_GRUPO
+        if f == "linkedin":
+            li_cfg = cfg.get("fuentes", {}).get("linkedin", {})
+            li_region = str(li_cfg.get("ubicacion_busqueda") or DEFAULT_UBICACION_BUSQUEDA)
+            li_grupo = max(1, int(li_cfg.get("terminos_por_consulta") or DEFAULT_TERMINOS_POR_GRUPO))
         for carrera, ts in por_carrera.items():
             if carreras is not None and carrera not in carreras:
                 continue
             ts_f = [t for t in ts if not [x for x in (t.fuentes or "").split(",") if x.strip()]
                     or f in [x.strip() for x in (t.fuentes or "").split(",")]]
             pares = []
-            for u in ubicaciones:  # primero todos los términos en la ciudad principal, luego la siguiente
-                lugar = u.get(f)
-                if lugar is None or (lugar == "" and f in ("linkedin", "indeed")):
-                    continue
-                clave_u = f"{u['nombre']}|{lugar}|{'remoto' if u.get('remoto') else ''}"
-                for t in ts_f:
-                    if (f, t.termino, clave_u) not in existentes:
-                        pares.append((t, clave_u))
+            if f == "linkedin":
+                clave_u = clave_ubicacion_regional(li_region)
+                for i in range(0, len(ts_f), li_grupo):
+                    batch = ts_f[i : i + li_grupo]
+                    tg = serializar_grupo([t.termino for t in batch])
+                    if (f, tg, clave_u) not in existentes:
+                        pares.append((tg, clave_u, carrera))
+            else:
+                for u in ubicaciones:  # primero todos los términos en la ciudad principal, luego la siguiente
+                    lugar = u.get(f)
+                    if lugar is None or (lugar == "" and f in ("linkedin", "indeed")):
+                        continue
+                    clave_u = f"{u['nombre']}|{lugar}|{'remoto' if u.get('remoto') else ''}"
+                    for t in ts_f:
+                        if (f, t.termino, clave_u) not in existentes:
+                            pares.append((t, clave_u))
             if con_tope:
                 cupo_c = int((cupo_fc.get(f) or {}).get(carrera) or 0)
                 if cupo_c <= 0:
@@ -302,12 +320,38 @@ def crear_particiones(s: Session, ejec: Ejecucion, fuentes: list[str], terminos,
         while any(i < len(v) for v in colas.values()):
             for pares in colas.values():
                 if i < len(pares):
-                    t, clave_u = pares[i]
-                    if (f, t.termino, clave_u) in existentes:
-                        continue
-                    s.add(Particion(id_ejecucion=ejec.id_ejecucion, fuente=f, termino=t.termino, carrera=t.carrera,
-                                    ubicacion=clave_u, mini=mini, ofertas=0))
-                    existentes.add((f, t.termino, clave_u))
+                    if f == "linkedin":
+                        tg, clave_u, carrera_li = pares[i]
+                        if (f, tg, clave_u) in existentes:
+                            continue
+                        s.add(
+                            Particion(
+                                id_ejecucion=ejec.id_ejecucion,
+                                fuente=f,
+                                termino=tg,
+                                carrera=carrera_li,
+                                ubicacion=clave_u,
+                                mini=mini,
+                                ofertas=0,
+                            )
+                        )
+                        existentes.add((f, tg, clave_u))
+                    else:
+                        t, clave_u = pares[i]
+                        if (f, t.termino, clave_u) in existentes:
+                            continue
+                        s.add(
+                            Particion(
+                                id_ejecucion=ejec.id_ejecucion,
+                                fuente=f,
+                                termino=t.termino,
+                                carrera=t.carrera,
+                                ubicacion=clave_u,
+                                mini=mini,
+                                ofertas=0,
+                            )
+                        )
+                        existentes.add((f, t.termino, clave_u))
                     n += 1
             i += 1
     if max_por_particion:
@@ -471,9 +515,16 @@ def extraer(s: Session, id_ejecucion: str, fuente: str, fragmento: int = 0, frag
             fe = linkedin_query_f_e(permitidos)
             if fe:
                 opciones["linkedin_f_e"] = fe
+            terminos_g = parsear_grupo_terminos(p.termino)
+            opciones["linkedin_grupo"] = [
+                {"termino": t, "carrera": p.carrera or ""} for t in terminos_g
+            ]
+            termino_busqueda = expresion_keywords_linkedin(terminos_g)
+        else:
+            termino_busqueda = p.termino
         c = Consulta(
             fuente=fuente,
-            termino=p.termino,
+            termino=termino_busqueda,
             ubicacion=lugar,
             nombre_ubicacion=nombre_u,
             carrera=p.carrera,
@@ -505,14 +556,15 @@ def extraer(s: Session, id_ejecucion: str, fuente: str, fragmento: int = 0, frag
                     break
                 if o.id_fuente in conocidos:
                     continue
+                ubicacion_cruda = (o.ubicacion or "").strip() or nombre_u
                 if insertar_cruda(
                     s,
                     id_ejecucion=id_ejecucion,
                     fuente=o.fuente,
                     id_fuente=o.id_fuente,
-                    termino=p.termino,
-                    carrera_termino=p.carrera,
-                    ubicacion=nombre_u,
+                    termino=o.termino_busqueda or p.termino,
+                    carrera_termino=o.carrera_busqueda or p.carrera,
+                    ubicacion=ubicacion_cruda,
                     datos=o.a_dict(),
                 ):
                     conocidos.add(o.id_fuente)

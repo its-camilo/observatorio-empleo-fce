@@ -68,6 +68,8 @@ class FuenteExtraccion(BaseModel):
     retraso_segundos: tuple[float, float]
     fragmentos: int = Field(ge=1, le=12)
     max_paginas: int | None = Field(default=None, ge=1, le=20)
+    terminos_por_consulta: int | None = Field(default=None, ge=1, le=20)
+    ubicacion_busqueda: str | None = None
 
     @field_validator("retraso_segundos", mode="before")
     @classmethod

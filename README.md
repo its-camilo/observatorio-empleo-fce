@@ -97,8 +97,8 @@ Escribe en la base indicada por `DATABASE_URL` y aparece en el aplicativo igual 
 - **Formato:** URLs HTTP(S) de proxy **separadas por comas**, sin espacios obligatorios. Cada URL puede ser:
   - `http://host:puerto`
   - `http://usuario:contraseña@host:puerto` (auth en la URL; no pegue esto en el repositorio)
-- **Comportamiento:** El workflow inyecta `PROXIES` en el job; `observatorio/config.py` lo lee y `ClienteHttp` rota **un proxy distinto por consulta** (término × ciudad). JobSpy (LinkedIn) y el lector propio reciben la misma lista. Si un proxy responde 429/403 seguido, queda penalizado unos minutos y se prueba el siguiente.
-- **Vacío / ausente:** Modo sin proxy (tráfico desde la IP del runner de GitHub). LinkedIn suele devolver HTTP 429; la extracción sigue con backoff, tope por consulta y cortafuegos, pero es más lento y puede quedar en **informe parcial** sin tumbar la consolidación.
+- **Comportamiento:** El workflow inyecta `PROXIES` en el job; otras fuentes pueden usarlo vía `ClienteHttp`. **LinkedIn no usa proxies:** busca por región (p. ej. Colombia), agrupa términos con OR y pide detalle solo para ofertas nuevas.
+- **Vacío / ausente (recomendado para LinkedIn):** tráfico desde la IP del runner; menos consultas gracias a búsqueda regional + términos agrupados (`fuentes.linkedin.terminos_por_consulta`, por defecto 6). Ante 429, backoff, tope por consulta y cortafuegos; puede quedar **informe parcial** sin tumbar la consolidación.
 2. El workflow **Corrida del Observatorio** (`.github/workflows/corrida.yml`) recibe `semestre`, `corte`, `run_id`, `modo`.
    Se lanza desde el aplicativo, desde el MCP (admins) o a mano en *Actions → Run workflow*.
 3. Trabajos: `preparar` → `extraer` (matriz por fuente y fragmento, hasta 6 en paralelo, ~5,5 h cada uno) + `cursos` →

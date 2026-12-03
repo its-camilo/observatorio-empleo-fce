@@ -1,14 +1,10 @@
 """LinkedIn (RF-02): solo información pública, sin iniciar sesión.
 
-1. Búsqueda: JobSpy (sitio "linkedin"), que usa el endpoint público de
-   invitados. Si JobSpy falla, se usa nuestro propio lector del mismo
-   endpoint (`jobs-guest/jobs/api/seeMoreJobPostings/search`).
-2. Detalle: para cada oferta nueva se pide la página pública
-   `jobs-guest/jobs/api/jobPosting/<id>` con pausas y reintentos
-   (descripción, nivel, tipo de empleo y sector).
-
-Nunca se usan cuentas personales ni institucionales. Ver la sección de
-riesgos (términos de uso) en docs/documentacion-tecnica.md.
+Estrategia de bajo volumen de peticiones:
+- Búsqueda regional (Colombia) y términos agrupados con OR (ver ``linkedin_consultas``).
+- Detalle de oferta solo si ``id_fuente`` no está en BD; si hay bloqueo, se guarda el listado.
+- JobSpy no permite headers personalizados ni cookies de invitado; el lector propio sí usa
+  sesión ``requests`` persistente, Referer de la búsqueda y encabezados de navegador.
 """
 from __future__ import annotations
 
@@ -24,9 +20,15 @@ from bs4 import BeautifulSoup
 
 from observatorio.scraper.base import Consulta, OfertaCrudaDatos
 from observatorio.scraper.http import ClienteHttp, ConsultaLinkedInAbortada, FuenteBloqueada
+from observatorio.scraper.linkedin_consultas import (
+    TerminoCarrera,
+    asignar_termino_carrera,
+    expresion_keywords_linkedin,
+)
 
 log = logging.getLogger("observatorio.linkedin")
 
+URL_JOBS_HOME = "https://www.linkedin.com/jobs/"
 URL_BUSQUEDA = "https://www.linkedin.com/jobs-guest/jobs/api/seeMoreJobPostings/search"
 URL_DETALLE = "https://www.linkedin.com/jobs-guest/jobs/api/jobPosting/{id}"
 
@@ -93,27 +95,59 @@ class LinkedIn:
     nombre = "LinkedIn"
 
     def __init__(self, retraso=(4.0, 8.0), proxies: list[str] | None = None):
-        self.http = ClienteHttp("linkedin", retraso=retraso, proxies=proxies, espera_base=45.0, reintentos=3)
+        # Sin proxies: modo invitado regional con menos consultas (decisión de operación).
+        self.http = ClienteHttp(
+            "linkedin",
+            retraso=retraso,
+            proxies=[],
+            espera_base=45.0,
+            reintentos=3,
+            navegador_invitado=True,
+        )
         self._pausa_jobspy = (3.0, 6.0)
+        self._sesion_caliente = False
+
+    def _calentar_sesion(self) -> None:
+        if self._sesion_caliente:
+            return
+        self.http.get(URL_JOBS_HOME, pausar=False)
+        self._sesion_caliente = True
+
+    def _keywords_consulta(self, c: Consulta) -> str:
+        grupo = c.opciones.get("linkedin_grupo") or []
+        terminos = [g["termino"] for g in grupo if g.get("termino")] or [c.termino]
+        return expresion_keywords_linkedin(terminos)
+
+    def _url_busqueda_referer(self, c: Consulta, keywords: str) -> str:
+        segundos = 86400 * c.ventana_dias
+        q = quote(keywords)
+        loc = quote(c.ubicacion)
+        base = f"https://www.linkedin.com/jobs/search/?keywords={q}&location={loc}"
+        if c.remoto:
+            base += "&f_WT=2"
+        if c.opciones.get("linkedin_f_e"):
+            base += f"&{c.opciones['linkedin_f_e']}"
+        base += f"&f_TPR=r{segundos}"
+        return base
 
     # -------------------------------------------------------------- búsqueda
-    def _buscar_jobspy(self, c: Consulta) -> list[dict]:
+    def _buscar_jobspy(self, c: Consulta, keywords: str) -> list[dict]:
         from jobspy import scrape_jobs  # import tardío: dependencia pesada
 
-        # JobSpy no expone backoff ni headers por request; se compensa con reintentos y pausa previa.
+        # JobSpy no expone headers ni cookies de invitado; solo backoff ante 429.
         ultimo: Exception | None = None
         for intento in range(self.http.reintentos + 1):
             time.sleep(random.uniform(*self._pausa_jobspy) * (1.0 + 0.25 * intento))
             try:
                 df = scrape_jobs(
                     site_name="linkedin",
-                    search_term=c.termino,
+                    search_term=keywords,
                     location=c.ubicacion,
                     results_wanted=c.max_resultados,
                     hours_old=24 * c.ventana_dias,
                     is_remote=bool(c.remoto),
                     linkedin_fetch_description=False,
-                    proxies=self.http.proxies or None,
+                    proxies=None,
                     verbose=0,
                     description_format="markdown",
                 )
@@ -145,11 +179,13 @@ class LinkedIn:
             raise ultimo
         return []
 
-    def _buscar_propio(self, c: Consulta) -> list[dict]:
+    def _buscar_propio(self, c: Consulta, keywords: str) -> list[dict]:
+        self._calentar_sesion()
+        self.http.fijar_referer(self._url_busqueda_referer(c, keywords))
         filas: dict[str, dict] = {}
         segundos = 86400 * c.ventana_dias
         for inicio in range(0, c.max_resultados, 10):
-            url = (f"{URL_BUSQUEDA}?keywords={quote(c.termino)}&location={quote(c.ubicacion)}"
+            url = (f"{URL_BUSQUEDA}?keywords={quote(keywords)}&location={quote(c.ubicacion)}"
                    f"&f_TPR=r{segundos}&start={inicio}" + ("&f_WT=2" if c.remoto else ""))
             fe = c.opciones.get("linkedin_f_e")
             if fe:
@@ -165,23 +201,24 @@ class LinkedIn:
         return list(filas.values())
 
     def buscar(self, c: Consulta) -> list[dict]:
+        keywords = self._keywords_consulta(c)
         self.http.iniciar_consulta()
         bloqueada = False
         try:
             if self.http.debe_enfriar_fuente():
                 self.http.enfriar_fuente()
             try:
-                filas = self._buscar_jobspy(c)
+                filas = self._buscar_jobspy(c, keywords)
                 if filas:
                     self.http.finalizar_consulta(bloqueada=False)
                     return filas
-                log.info("[LinkedIn] JobSpy no trajo resultados para '%s' en %s; se usa el lector propio", c.termino, c.ubicacion)
+                log.info("[LinkedIn] JobSpy sin resultados para %s en %s; lector propio", keywords[:80], c.ubicacion)
             except Exception as e:  # JobSpy falla o LinkedIn lo bloquea
                 bloqueada = "429" in str(e) or "403" in str(e) or "blocked" in str(e).lower()
-                log.info("[LinkedIn] JobSpy falló (%s); se usa el lector propio", type(e).__name__)
+                log.info("[LinkedIn] JobSpy falló (%s); lector propio", type(e).__name__)
             if self.http.consulta_supera_tope_bloqueo():
-                raise ConsultaLinkedInAbortada(f"Consulta '{c.termino}' en {c.ubicacion} superó el tope de espera por 429")
-            filas = self._buscar_propio(c)
+                raise ConsultaLinkedInAbortada(f"Consulta en {c.ubicacion} superó el tope de espera por 429")
+            filas = self._buscar_propio(c, keywords)
             bloqueada = bloqueada or self.http._429_en_consulta > 0
             self.http.finalizar_consulta(bloqueada=bloqueada and not filas)
             return filas
@@ -191,6 +228,8 @@ class LinkedIn:
 
     # -------------------------------------------------------------- detalle
     def detalle(self, id_li: str) -> dict | None:
+        if self.http.consulta_supera_tope_bloqueo():
+            return None
         r = self.http.get(URL_DETALLE.format(id=id_li))
         if r is None:
             return None
@@ -198,25 +237,43 @@ class LinkedIn:
 
     def extraer(self, c: Consulta, ya_existe: Callable[[str], bool]) -> Iterator[OfertaCrudaDatos]:
         stats = c.opciones.setdefault("stats", {"omitidas": 0, "sin_detalle": 0})
+        grupo: list[TerminoCarrera] = list(c.opciones.get("linkedin_grupo") or [])
+        if not grupo and c.carrera:
+            grupo = [TerminoCarrera(termino=c.termino, carrera=c.carrera)]
         try:
             filas = self.buscar(c)
         except ConsultaLinkedInAbortada:
             raise FuenteBloqueada("Consulta bloqueada por tiempo (429)")
+        omitir_detalle = self.http.consulta_supera_tope_bloqueo() or self.http._429_en_consulta >= 2
         for f in filas:
             if ya_existe(f["id"]):
                 stats["omitidas"] += 1
                 continue
-            try:
-                d = self.detalle(f["id"]) or {}
-            except FuenteBloqueada:
-                raise
+            d: dict = {}
+            if not omitir_detalle:
+                try:
+                    d = self.detalle(f["id"]) or {}
+                except FuenteBloqueada:
+                    omitir_detalle = True
+                    d = {}
             if not d.get("descripcion"):
                 stats["sin_detalle"] += 1
+            cargo = f.get("cargo") or d.get("cargo", "")
+            descripcion = d.get("descripcion", "")
+            asig = asignar_termino_carrera(cargo, descripcion, grupo, carrera_particion=c.carrera)
             yield OfertaCrudaDatos(
-                fuente=self.nombre, id_fuente=f["id"], url=f"https://www.linkedin.com/jobs/view/{f['id']}/",
-                cargo=f.get("cargo") or d.get("cargo", ""), empresa=f.get("empresa") or d.get("empresa", ""),
+                fuente=self.nombre,
+                id_fuente=f["id"],
+                url=f"https://www.linkedin.com/jobs/view/{f['id']}/",
+                cargo=cargo,
+                empresa=f.get("empresa") or d.get("empresa", ""),
                 ubicacion=f.get("ubicacion") or d.get("ubicacion", ""),
                 fecha_publicacion=str(f.get("fecha") or d.get("publicado") or ""),
-                descripcion=d.get("descripcion", ""), sector=d.get("sector", ""), nivel_fuente=d.get("nivel", ""),
-                tipo_empleo=d.get("tipo", ""), remoto=f.get("remoto") if f.get("remoto") else (True if c.remoto else None),
+                descripcion=descripcion,
+                sector=d.get("sector", ""),
+                nivel_fuente=d.get("nivel", ""),
+                tipo_empleo=d.get("tipo", ""),
+                remoto=f.get("remoto") if f.get("remoto") is not None else (True if c.remoto else None),
+                termino_busqueda=asig["termino"],
+                carrera_busqueda=asig["carrera"],
             )

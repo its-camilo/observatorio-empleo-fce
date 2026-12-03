@@ -34,6 +34,8 @@ class OfertaCrudaDatos:
     nivel_fuente: str = ""
     tipo_empleo: str = ""
     remoto: bool | None = None
+    termino_busqueda: str = ""
+    carrera_busqueda: str | None = None
 
     def a_dict(self) -> dict:
         return asdict(self)

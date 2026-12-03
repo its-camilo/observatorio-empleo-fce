@@ -29,13 +29,29 @@ class ConsultaLinkedInAbortada(Exception):
 
 
 class ClienteHttp:
-    def __init__(self, fuente: str, retraso: tuple[float, float] = (2.0, 4.0), proxies: list[str] | None = None,
-                 reintentos: int = 4, espera_base: float = 20.0, idioma: str = "es-CO,es;q=0.9,en;q=0.7"):
+    def __init__(
+        self,
+        fuente: str,
+        retraso: tuple[float, float] = (2.0, 4.0),
+        proxies: list[str] | None = None,
+        reintentos: int = 4,
+        espera_base: float = 20.0,
+        idioma: str = "es-CO,es;q=0.9,en;q=0.7",
+        *,
+        navegador_invitado: bool = False,
+    ):
         self.fuente = fuente
         self.retraso = retraso
         self.reintentos = reintentos
         self.espera_base = espera_base
-        self.proxies = proxies if proxies is not None else ajustes().proxies
+        self.navegador_invitado = navegador_invitado
+        self._referer = "https://www.linkedin.com/jobs/"
+        if proxies is not None:
+            self.proxies = proxies
+        elif navegador_invitado:
+            self.proxies = []
+        else:
+            self.proxies = ajustes().proxies
         self._ciclo = itertools.cycle(self.proxies) if self.proxies else None
         self.sesion = requests.Session()
         self.sesion.headers.update({"Accept-Language": idioma,
@@ -52,8 +68,35 @@ class ClienteHttp:
         self.max_consultas_bloqueadas_seguidas = 5
         self.pausa_fuente_bloqueada_seg = 20 * 60
 
+    def fijar_referer(self, url: str) -> None:
+        self._referer = url
+
+    def _headers_pedido(self, url: str, ua: str, extra: dict | None = None) -> dict:
+        h = {"User-Agent": ua, **(extra or {})}
+        if not self.navegador_invitado:
+            return h
+        api = "/jobs-guest/" in url or "/jobs/api/" in url
+        h.update(
+            {
+                "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8",
+                "Accept-Language": "es-CO,es;q=0.9,en;q=0.8",
+                "Cache-Control": "no-cache",
+                "Pragma": "no-cache",
+                "Referer": self._referer,
+                "Sec-Fetch-Dest": "empty" if api else "document",
+                "Sec-Fetch-Mode": "cors" if api else "navigate",
+                "Sec-Fetch-Site": "same-origin",
+                "Upgrade-Insecure-Requests": "1",
+            }
+        )
+        if "Chrome" in ua:
+            h["Sec-Ch-Ua"] = '"Chromium";v="130", "Google Chrome";v="130", "Not?A_Brand";v="99"'
+            h["Sec-Ch-Ua-Mobile"] = "?0"
+            h["Sec-Ch-Ua-Platform"] = '"Windows"'
+        return h
+
     def iniciar_consulta(self) -> None:
-        """Cada consulta (término × ciudad) usa un proxy distinto y contadores propios."""
+        """Reinicia contadores de bloqueo por consulta."""
         self._429_en_consulta = 0
         self._inicio_consulta = time.time()
         if self._ciclo:
@@ -124,7 +167,9 @@ class ClienteHttp:
         kwargs.setdefault("timeout", 30)
         bloqueos_en_peticion = 0
         for intento in range(self.reintentos + 1):
-            headers = {"User-Agent": random.choice(AGENTES), **kwargs.pop("headers", {})}
+            ua = random.choice(AGENTES)
+            extra = kwargs.pop("headers", {})
+            headers = self._headers_pedido(url, ua, extra)
             try:
                 r = self.sesion.request(metodo, url, headers=headers, proxies=self._proxy(), **kwargs)
                 self.peticiones += 1
@@ -166,10 +211,10 @@ def explicar_error(fuente: str, e: Exception) -> str:
     texto = str(e)
     if isinstance(e, ConsultaLinkedInAbortada):
         return (f"{nombre} limitó esta consulta durante demasiado tiempo (HTTP 429). "
-                "Se pasó a la siguiente consulta; reanude la corrida más tarde o configure proxies.")
+                "Se pasó a la siguiente consulta; reanude la corrida más tarde.")
     if isinstance(e, FuenteBloqueada) or "429" in texto or "999" in texto or "blocked" in texto.lower():
         return (f"{nombre} está limitando o bloqueando las consultas. Se guardó lo que ya se había extraído. "
-                f"Reintente más tarde (la corrida se puede reanudar), baje el ritmo o configure proxies.")
+                f"Reintente más tarde (la corrida se puede reanudar).")
     if isinstance(e, (requests.ConnectionError, requests.Timeout)) or "timed out" in texto.lower():
         return f"No hubo conexión estable con {nombre}. Se guardó lo extraído; reintente más tarde."
     if isinstance(e, (KeyError, AttributeError, IndexError, ValueError)):
