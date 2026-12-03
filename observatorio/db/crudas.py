@@ -53,10 +53,18 @@ def insertar_cruda(
 
 
 def commit_extraccion(s: Session) -> None:
-    try:
-        s.commit()
-    except IntegrityError:
-        s.rollback()
+    for intento in range(2):
+        try:
+            s.commit()
+            return
+        except IntegrityError:
+            s.rollback()
+            return
+        except ERRORES_CONEXION_BD:
+            recuperar_sesion_db(s)
+            if intento == 0:
+                continue
+            raise
 
 
 def asegurar_sesion_activa(s: Session) -> None:
@@ -113,3 +121,23 @@ def liberar_conexion_para_espera(s: Session) -> None:
 
 def esperar_backoff_reintento(intento: int, base: float = 5.0) -> None:
     time.sleep(base * (intento + 1))
+
+
+def con_reintento_conexion(s: Session, operacion, *, intentos: int = 3):
+    """Ejecuta una operación de escritura/lectura; reintenta ante pérdida de conexión Neon."""
+    ultimo: BaseException | None = None
+    for i in range(intentos):
+        try:
+            return operacion()
+        except ERRORES_CONEXION_BD as e:
+            ultimo = e
+        except Exception as e:  # noqa: BLE001 — clasificar OperationalError envuelto
+            if es_error_conexion_bd(e):
+                ultimo = e
+            else:
+                raise
+        recuperar_sesion_db(s)
+        esperar_backoff_reintento(i)
+    if ultimo is not None:
+        raise ultimo
+    raise RuntimeError("con_reintento_conexion agotado sin excepción")

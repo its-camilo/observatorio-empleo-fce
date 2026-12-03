@@ -17,7 +17,15 @@ from datetime import date
 from sqlalchemy import delete, func, select
 from sqlalchemy.orm import Session
 
-from observatorio.db.crudas import asegurar_sesion_activa, commit_extraccion, insertar_cruda, ids_crudas_ejecucion_fuente
+from observatorio.db.crudas import (
+    ERRORES_CONEXION_BD,
+    asegurar_sesion_activa,
+    commit_extraccion,
+    con_reintento_conexion,
+    es_error_conexion_bd,
+    insertar_cruda,
+    ids_crudas_ejecucion_fuente,
+)
 from observatorio.db.modelos import Curso, Ejecucion, Oferta, OfertaCruda, Particion, TerminoBusqueda, ahora
 from observatorio.db.semilla import sembrar_todo
 from observatorio.parametros import leer_config
@@ -96,10 +104,16 @@ def contar_crudas_fuente_carrera(s: Session, id_ejecucion: str, fuente: str, car
 
 
 def crear_extractor(fuente: str, cfg_fuente: dict):
+    from observatorio.config import ajustes
+
     retraso = tuple(cfg_fuente.get("retraso_segundos") or (2.0, 4.0))
+    # Proxies del entorno (PROXIES) para JobSpy y el cliente HTTP del lector propio
+    proxies = ajustes().proxies or None
     if fuente == "linkedin":
         from observatorio.scraper.linkedin import LinkedIn
-        return LinkedIn(retraso=retraso)
+
+        retraso_li = tuple(cfg_fuente.get("retraso_segundos") or (4.0, 8.0))
+        return LinkedIn(retraso=retraso_li, proxies=proxies)
     if fuente == "indeed":
         from observatorio.scraper.jobspy_fuentes import Indeed
         return Indeed(retraso=retraso)
@@ -471,7 +485,11 @@ def extraer(s: Session, id_ejecucion: str, fuente: str, fragmento: int = 0, frag
         p.intentos += 1
         conocidos |= ids_crudas_ejecucion_fuente(s, id_ejecucion, nombre)
         n = 0
-        try:
+        particion_bloqueada = False
+
+        def _trabajo_particion() -> None:
+            nonlocal n, detenido_por_tope, particion_bloqueada
+            n = 0
             for o in extractor.extraer(c, lambda idf: idf in conocidos):
                 asegurar_sesion_activa(s)
                 if objetivo and _contar_sin_autoflush(s, lambda: contar_crudas_ejecucion(s, id_ejecucion)) >= objetivo:
@@ -484,7 +502,7 @@ def extraer(s: Session, id_ejecucion: str, fuente: str, fragmento: int = 0, frag
                     break
                 if cupo_carrera and crudas_carrera(p.carrera) >= cupo_carrera:
                     resumen["cupo_carrera_alcanzado"] = True
-                    break  # sólo esta carrera llenó su cupo: se sigue con las demás consultas
+                    break
                 if o.id_fuente in conocidos:
                     continue
                 if insertar_cruda(
@@ -500,35 +518,73 @@ def extraer(s: Session, id_ejecucion: str, fuente: str, fragmento: int = 0, frag
                     conocidos.add(o.id_fuente)
                     n += 1
                     if n % 25 == 0:
-                        commit_extraccion(s)  # guardar lo ya extraído (RF-16)
+                        commit_extraccion(s)
                 else:
                     conocidos.add(o.id_fuente)
-            if detenido_por_tope:
-                p.estado = "hecha"
-                p.error = None
-                resumen["hechas"] += 1
-            else:
-                p.estado = "hecha"
-                p.error = None
+            p.estado = "hecha"
+            p.error = None
+            p.ofertas += n
+            p.omitidas = (p.omitidas or 0) + int(c.opciones.get("stats", {}).get("omitidas", 0))
+            resumen["ofertas"] += n
+            commit_extraccion(s)
+            log.info("[%s] '%s' en %s: %d ofertas nuevas", nombre, p.termino, nombre_u, n)
+
+        try:
+            con_reintento_conexion(s, _trabajo_particion)
+            if p.estado == "hecha":
                 resumen["hechas"] += 1
         except FuenteBloqueada as e:
             asegurar_sesion_activa(s)
             p.estado = "error"
             p.error = explicar_error(fuente, e)
             resumen["bloqueada"] = True
+            particion_bloqueada = True
             resumen["errores"] += 1
+            p.ofertas += n
+            resumen["ofertas"] += n
+            try:
+                commit_extraccion(s)
+            except ERRORES_CONEXION_BD:
+                con_reintento_conexion(s, commit_extraccion)
             log.warning("[%s] %s", nombre, p.error)
-        except Exception as e:  # noqa: BLE001 - una consulta fallida no detiene las demás
+        except ERRORES_CONEXION_BD as e:
             asegurar_sesion_activa(s)
             p.estado = "error"
-            p.error = explicar_error(fuente, e)
+            p.error = (
+                "La conexión con la base de datos se cortó al extraer esta consulta. "
+                "Se reintentó sin recuperar la partición completa; reanude la corrida más tarde."
+            )
             resumen["errores"] += 1
+            p.ofertas += n
+            resumen["ofertas"] += n
+            try:
+                con_reintento_conexion(s, commit_extraccion)
+            except ERRORES_CONEXION_BD:
+                raise e
             log.warning("[%s] '%s' en %s: %s", nombre, p.termino, nombre_u, p.error)
-        p.ofertas += n
-        p.omitidas = (p.omitidas or 0) + int(c.opciones.get("stats", {}).get("omitidas", 0))
-        resumen["ofertas"] += n
-        commit_extraccion(s)
-        log.info("[%s] '%s' en %s: %d ofertas nuevas", nombre, p.termino, nombre_u, n)
+        except Exception as e:  # noqa: BLE001 - una consulta fallida no detiene las demás
+            if es_error_conexion_bd(e):
+                asegurar_sesion_activa(s)
+                try:
+                    con_reintento_conexion(s, _trabajo_particion)
+                except ERRORES_CONEXION_BD:
+                    p.estado = "error"
+                    p.error = explicar_error(fuente, e)
+                    resumen["errores"] += 1
+                    con_reintento_conexion(s, commit_extraccion)
+                    log.warning("[%s] '%s' en %s: %s", nombre, p.termino, nombre_u, p.error)
+            else:
+                asegurar_sesion_activa(s)
+                p.estado = "error"
+                p.error = explicar_error(fuente, e)
+                resumen["errores"] += 1
+                log.warning("[%s] '%s' en %s: %s", nombre, p.termino, nombre_u, p.error)
+                p.ofertas += n
+                resumen["ofertas"] += n
+                try:
+                    con_reintento_conexion(s, commit_extraccion)
+                except ERRORES_CONEXION_BD:
+                    con_reintento_conexion(s, commit_extraccion)
         if detenido_por_tope:
             log.info("[%s] Objetivo de corrida alcanzado (%d ofertas crudas)", nombre, objetivo)
             break
