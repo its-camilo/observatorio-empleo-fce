@@ -1,10 +1,9 @@
 """Eliminación de duplicados (RF-08).
 
-Dos ofertas son la misma si coinciden empresa + cargo + ciudad normalizados y
-sus fechas de publicación están a menos de N días (7 por defecto). Si alguna
-no tiene fecha, se consideran la misma. Se conserva la que tenga la
-descripción más larga. También son duplicadas dos ofertas con el mismo
-identificador de la fuente.
+Dos ofertas son la misma si coinciden empresa + cargo + ciudad normalizados,
+comparten ventana de fechas (cuando ambas tienen fecha), mismo id de fuente,
+o descripciones suficientemente parecidas. Sin fecha en una o ambas no basta
+por sí sola para fusionar. Se conserva la descripción más larga.
 
 Si la empresa es genérica ("Importante empresa del sector"), la clave incluye
 el inicio de la descripción para no fusionar ofertas distintas.
@@ -13,7 +12,7 @@ from __future__ import annotations
 
 from datetime import date
 
-from observatorio.texto import clave_cargo, clave_ciudad_dedup, clave_empresa, es_empresa_generica, hash_texto
+from observatorio.texto import clave_cargo, clave_ciudad_dedup, clave_empresa, es_empresa_generica, hash_texto, normalizar_clave
 
 
 def clave_dedup(empresa: str, cargo: str, ciudad: str, descripcion: str = "") -> str:
@@ -23,10 +22,40 @@ def clave_dedup(empresa: str, cargo: str, ciudad: str, descripcion: str = "") ->
     return base
 
 
-def _cerca(a: date | None, b: date | None, dias: int) -> bool:
-    if a is None or b is None:
+def _tokens_descripcion(desc: str | None) -> set[str]:
+    return {t for t in normalizar_clave(desc or "").split() if len(t) > 2}
+
+
+def _descripciones_compatibles(a: str | None, b: str | None) -> bool:
+    """Evita fusionar ofertas con mismo cargo/empresa pero puestos distintos."""
+    if not a or not b:
         return True
-    return abs((a - b).days) < dias
+    if min(len(a), len(b)) < 48:
+        return True
+    ta, tb = _tokens_descripcion(a), _tokens_descripcion(b)
+    if not ta or not tb:
+        return True
+    inter = len(ta & tb)
+    return inter / min(len(ta), len(tb)) >= 0.35
+
+
+def _cerca(
+    a: date | None,
+    b: date | None,
+    dias: int,
+    *,
+    id_fuente_a: str | None = None,
+    id_fuente_b: str | None = None,
+    desc_a: str | None = None,
+    desc_b: str | None = None,
+) -> bool:
+    if id_fuente_a and id_fuente_b and id_fuente_a == id_fuente_b:
+        return _descripciones_compatibles(desc_a, desc_b)
+    if a is None or b is None:
+        return False
+    if abs((a - b).days) >= dias:
+        return False
+    return _descripciones_compatibles(desc_a, desc_b)
 
 
 def _largo(o: dict) -> int:
@@ -58,7 +87,22 @@ def deduplicar(ofertas: list[dict], dias: int = 7) -> tuple[list[dict], int]:
         lista.sort(key=lambda x: (x.get("fecha_publicacion") or date.min))
         clusters: list[dict] = []
         for o in lista:
-            destino = next((c for c in clusters if _cerca(c.get("fecha_publicacion"), o.get("fecha_publicacion"), dias)), None)
+            destino = next(
+                (
+                    c
+                    for c in clusters
+                    if _cerca(
+                        c.get("fecha_publicacion"),
+                        o.get("fecha_publicacion"),
+                        dias,
+                        id_fuente_a=c.get("id_fuente"),
+                        id_fuente_b=o.get("id_fuente"),
+                        desc_a=c.get("descripcion"),
+                        desc_b=o.get("descripcion"),
+                    )
+                ),
+                None,
+            )
             if destino is None:
                 clusters.append(o)
             else:
@@ -85,6 +129,14 @@ def _fusionar(a: dict, b: dict) -> dict:
 def buscar_en_historial(oferta: dict, existentes: list, dias: int = 7):
     """Devuelve la oferta guardada (modelo `Oferta`) que es duplicado de `oferta`, o None."""
     for e in existentes:
-        if e.clave_dedup == oferta["clave_dedup"] and _cerca(e.fecha_publicacion, oferta.get("fecha_publicacion"), dias):
+        if e.clave_dedup == oferta["clave_dedup"] and _cerca(
+            e.fecha_publicacion,
+            oferta.get("fecha_publicacion"),
+            dias,
+            id_fuente_a=e.id_fuente,
+            id_fuente_b=oferta.get("id_fuente"),
+            desc_a=e.descripcion,
+            desc_b=oferta.get("descripcion"),
+        ):
             return e
     return None
