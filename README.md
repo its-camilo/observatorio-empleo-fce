@@ -53,7 +53,7 @@ Copie `.env.example` a `.env` (nunca suba `.env`). En Vercel y GitHub se configu
 | `GOOGLE_CLIENT_ID` | Vercel, servidor | Cliente OAuth de Google (`745533004054-gub9dlpg373msnfq05gnhev4jjethhp9.apps.googleusercontent.com`) |
 | `GITHUB_TOKEN` | Vercel, servidor | Token *fine-grained* con permiso **Actions: Read and write** sobre el repositorio, para lanzar corridas |
 | `GITHUB_REPO` | Vercel, servidor | `its-camilo/observatorio-empleo-fce` |
-| `PROXIES` | GitHub (secreto) | Opcional. Proxies separados por coma, rotan por petición |
+| `PROXIES` | GitHub Actions (secreto en `.github/workflows/corrida.yml`) | Opcional. Ver abajo |
 | `ADMINS_INICIALES` | opcional | Por defecto `uniic_bog@unal.edu.co,clagosm@unal.edu.co` |
 | `CSV_TOKEN` | opcional | Protege las URL CSV de Power BI (`?token=`) |
 | `MCP_LIMITE_POR_MINUTO` | opcional | Límite de solicitudes MCP por IP (60 por defecto) |
@@ -89,7 +89,16 @@ Escribe en la base indicada por `DATABASE_URL` y aparece en el aplicativo igual 
 
 ## GitHub Actions
 
-1. *Settings → Secrets and variables → Actions*: secretos `DATABASE_URL` (obligatorio) y `PROXIES` (opcional).
+1. *Settings → Secrets and variables → Actions*: secretos `DATABASE_URL` (obligatorio) y `PROXIES` (opcional; ver siguiente apartado).
+
+#### Secreto `PROXIES` (LinkedIn e Indeed)
+
+- **Dónde:** GitHub → *Settings → Secrets and variables → Actions* → `PROXIES`.
+- **Formato:** URLs HTTP(S) de proxy **separadas por comas**, sin espacios obligatorios. Cada URL puede ser:
+  - `http://host:puerto`
+  - `http://usuario:contraseña@host:puerto` (auth en la URL; no pegue esto en el repositorio)
+- **Comportamiento:** El workflow inyecta `PROXIES` en el job; `observatorio/config.py` lo lee y `ClienteHttp` rota **un proxy distinto por consulta** (término × ciudad). JobSpy (LinkedIn) y el lector propio reciben la misma lista. Si un proxy responde 429/403 seguido, queda penalizado unos minutos y se prueba el siguiente.
+- **Vacío / ausente:** Modo sin proxy (tráfico desde la IP del runner de GitHub). LinkedIn suele devolver HTTP 429; la extracción sigue con backoff, tope por consulta y cortafuegos, pero es más lento y puede quedar en **informe parcial** sin tumbar la consolidación.
 2. El workflow **Corrida del Observatorio** (`.github/workflows/corrida.yml`) recibe `semestre`, `corte`, `run_id`, `modo`.
    Se lanza desde el aplicativo, desde el MCP (admins) o a mano en *Actions → Run workflow*.
 3. Trabajos: `preparar` → `extraer` (matriz por fuente y fragmento, hasta 6 en paralelo, ~5,5 h cada uno) + `cursos` →
