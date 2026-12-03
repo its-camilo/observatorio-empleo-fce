@@ -14,14 +14,16 @@ from __future__ import annotations
 
 import html as html_mod
 import logging
+import random
 import re
+import time
 from typing import Callable, Iterator
 from urllib.parse import quote
 
 from bs4 import BeautifulSoup
 
 from observatorio.scraper.base import Consulta, OfertaCrudaDatos
-from observatorio.scraper.http import ClienteHttp, FuenteBloqueada
+from observatorio.scraper.http import ClienteHttp, ConsultaLinkedInAbortada, FuenteBloqueada
 
 log = logging.getLogger("observatorio.linkedin")
 
@@ -90,27 +92,58 @@ def parsear_tarjetas(pagina: str) -> list[dict]:
 class LinkedIn:
     nombre = "LinkedIn"
 
-    def __init__(self, retraso=(2.5, 5.0), proxies: list[str] | None = None):
-        self.http = ClienteHttp("linkedin", retraso=retraso, proxies=proxies, espera_base=30.0)
+    def __init__(self, retraso=(4.0, 8.0), proxies: list[str] | None = None):
+        self.http = ClienteHttp("linkedin", retraso=retraso, proxies=proxies, espera_base=45.0, reintentos=3)
+        self._pausa_jobspy = (3.0, 6.0)
 
     # -------------------------------------------------------------- búsqueda
     def _buscar_jobspy(self, c: Consulta) -> list[dict]:
         from jobspy import scrape_jobs  # import tardío: dependencia pesada
 
-        df = scrape_jobs(
-            site_name="linkedin", search_term=c.termino, location=c.ubicacion, results_wanted=c.max_resultados,
-            hours_old=24 * c.ventana_dias, is_remote=bool(c.remoto), linkedin_fetch_description=False,
-            proxies=self.http.proxies or None, verbose=0, description_format="markdown",
-        )
-        filas = []
-        for _, r in df.iterrows():
-            jid = str(r.get("id") or "").replace("li-", "")
-            if not jid:
-                continue
-            filas.append({"id": jid, "cargo": str(r.get("title") or ""), "empresa": str(r.get("company") or ""),
-                          "ubicacion": str(r.get("location") or ""), "fecha": r.get("date_posted"),
-                          "remoto": bool(r.get("is_remote")) if r.get("is_remote") is not None else None})
-        return filas
+        # JobSpy no expone backoff ni headers por request; se compensa con reintentos y pausa previa.
+        ultimo: Exception | None = None
+        for intento in range(self.http.reintentos + 1):
+            time.sleep(random.uniform(*self._pausa_jobspy) * (1.0 + 0.25 * intento))
+            try:
+                df = scrape_jobs(
+                    site_name="linkedin",
+                    search_term=c.termino,
+                    location=c.ubicacion,
+                    results_wanted=c.max_resultados,
+                    hours_old=24 * c.ventana_dias,
+                    is_remote=bool(c.remoto),
+                    linkedin_fetch_description=False,
+                    proxies=self.http.proxies or None,
+                    verbose=0,
+                    description_format="markdown",
+                )
+                filas = []
+                for _, r in df.iterrows():
+                    jid = str(r.get("id") or "").replace("li-", "")
+                    if not jid:
+                        continue
+                    filas.append(
+                        {
+                            "id": jid,
+                            "cargo": str(r.get("title") or ""),
+                            "empresa": str(r.get("company") or ""),
+                            "ubicacion": str(r.get("location") or ""),
+                            "fecha": r.get("date_posted"),
+                            "remoto": bool(r.get("is_remote")) if r.get("is_remote") is not None else None,
+                        }
+                    )
+                return filas
+            except Exception as e:  # noqa: BLE001 - JobSpy puede devolver 429 como excepción
+                ultimo = e
+                texto = str(e).lower()
+                if "429" not in texto and "403" not in texto and "blocked" not in texto:
+                    raise
+                espera = min(self.http.espera_base * (2**intento), 300) * random.uniform(0.8, 1.3)
+                log.info("[LinkedIn] JobSpy limitado (intento %d); espera %.0fs", intento + 1, espera)
+                time.sleep(espera)
+        if ultimo is not None:
+            raise ultimo
+        return []
 
     def _buscar_propio(self, c: Consulta) -> list[dict]:
         filas: dict[str, dict] = {}
@@ -132,14 +165,29 @@ class LinkedIn:
         return list(filas.values())
 
     def buscar(self, c: Consulta) -> list[dict]:
+        self.http.iniciar_consulta()
+        bloqueada = False
         try:
-            filas = self._buscar_jobspy(c)
-            if filas:
-                return filas
-            log.info("[LinkedIn] JobSpy no trajo resultados para '%s' en %s; se usa el lector propio", c.termino, c.ubicacion)
-        except Exception as e:  # JobSpy falla o LinkedIn lo bloquea
-            log.info("[LinkedIn] JobSpy falló (%s); se usa el lector propio", type(e).__name__)
-        return self._buscar_propio(c)
+            if self.http.debe_enfriar_fuente():
+                self.http.enfriar_fuente()
+            try:
+                filas = self._buscar_jobspy(c)
+                if filas:
+                    self.http.finalizar_consulta(bloqueada=False)
+                    return filas
+                log.info("[LinkedIn] JobSpy no trajo resultados para '%s' en %s; se usa el lector propio", c.termino, c.ubicacion)
+            except Exception as e:  # JobSpy falla o LinkedIn lo bloquea
+                bloqueada = "429" in str(e) or "403" in str(e) or "blocked" in str(e).lower()
+                log.info("[LinkedIn] JobSpy falló (%s); se usa el lector propio", type(e).__name__)
+            if self.http.consulta_supera_tope_bloqueo():
+                raise ConsultaLinkedInAbortada(f"Consulta '{c.termino}' en {c.ubicacion} superó el tope de espera por 429")
+            filas = self._buscar_propio(c)
+            bloqueada = bloqueada or self.http._429_en_consulta > 0
+            self.http.finalizar_consulta(bloqueada=bloqueada and not filas)
+            return filas
+        except FuenteBloqueada:
+            self.http.finalizar_consulta(bloqueada=True)
+            raise
 
     # -------------------------------------------------------------- detalle
     def detalle(self, id_li: str) -> dict | None:
@@ -150,7 +198,11 @@ class LinkedIn:
 
     def extraer(self, c: Consulta, ya_existe: Callable[[str], bool]) -> Iterator[OfertaCrudaDatos]:
         stats = c.opciones.setdefault("stats", {"omitidas": 0, "sin_detalle": 0})
-        for f in self.buscar(c):
+        try:
+            filas = self.buscar(c)
+        except ConsultaLinkedInAbortada:
+            raise FuenteBloqueada("Consulta bloqueada por tiempo (429)")
+        for f in filas:
             if ya_existe(f["id"]):
                 stats["omitidas"] += 1
                 continue

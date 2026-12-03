@@ -24,6 +24,10 @@ class FuenteBloqueada(Exception):
     """La fuente respondió repetidamente con bloqueo (429/999/403)."""
 
 
+class ConsultaLinkedInAbortada(Exception):
+    """Una consulta concreta superó el tiempo tolerable ante bloqueos HTTP."""
+
+
 class ClienteHttp:
     def __init__(self, fuente: str, retraso: tuple[float, float] = (2.0, 4.0), proxies: list[str] | None = None,
                  reintentos: int = 4, espera_base: float = 20.0, idioma: str = "es-CO,es;q=0.9,en;q=0.7"):
@@ -39,16 +43,72 @@ class ClienteHttp:
         self.limitado = False
         self.bloqueos_seguidos = 0
         self.peticiones = 0
+        self._penalizar_hasta: dict[str, float] = {}
+        self._proxy_actual: str | None = None
+        self._429_en_consulta = 0
+        self._consultas_bloqueadas_seguidas = 0
+        self._inicio_consulta: float | None = None
+        self.max_segundos_consulta_bloqueada = 900.0
+        self.max_consultas_bloqueadas_seguidas = 5
+        self.pausa_fuente_bloqueada_seg = 20 * 60
+
+    def iniciar_consulta(self) -> None:
+        """Cada consulta (término × ciudad) usa un proxy distinto y contadores propios."""
+        self._429_en_consulta = 0
+        self._inicio_consulta = time.time()
+        if self._ciclo:
+            self._proxy_actual = self._elegir_proxy()
+        else:
+            self._proxy_actual = None
+
+    def finalizar_consulta(self, *, bloqueada: bool) -> None:
+        if bloqueada:
+            self._consultas_bloqueadas_seguidas += 1
+        else:
+            self._consultas_bloqueadas_seguidas = 0
+            self.bloqueos_seguidos = 0
+
+    def debe_enfriar_fuente(self) -> bool:
+        return self._consultas_bloqueadas_seguidas >= self.max_consultas_bloqueadas_seguidas
+
+    def enfriar_fuente(self) -> None:
+        espera = self.pausa_fuente_bloqueada_seg * random.uniform(0.9, 1.1)
+        log.warning("[%s] Varias consultas bloqueadas seguidas; pausa %.0f s antes de seguir", self.fuente, espera)
+        time.sleep(espera)
+        self._consultas_bloqueadas_seguidas = 0
+
+    def consulta_supera_tope_bloqueo(self) -> bool:
+        if self._inicio_consulta is None:
+            return False
+        if self._429_en_consulta == 0:
+            return False
+        return (time.time() - self._inicio_consulta) > self.max_segundos_consulta_bloqueada
+
+    def _elegir_proxy(self) -> str | None:
+        if not self._ciclo or not self.proxies:
+            return None
+        ahora = time.time()
+        intentos = len(self.proxies)
+        for _ in range(intentos):
+            p = next(self._ciclo)
+            if self._penalizar_hasta.get(p, 0) <= ahora:
+                return p
+        return min(self.proxies, key=lambda x: self._penalizar_hasta.get(x, 0))
 
     def _proxy(self) -> dict | None:
-        if not self._ciclo:
+        p = self._proxy_actual or self._elegir_proxy()
+        if not p:
             return None
-        p = next(self._ciclo)
+        self._proxy_actual = p
         return {"http": p, "https": p}
+
+    def _penalizar_proxy_actual(self) -> None:
+        if self._proxy_actual:
+            self._penalizar_hasta[self._proxy_actual] = time.time() + 600
 
     def pausa(self) -> None:
         lo, hi = self.retraso
-        extra = 8.0 if self.limitado else 0.0
+        extra = 12.0 if self.limitado else 0.0
         time.sleep(random.uniform(lo, hi) + extra)
 
     def get(self, url: str, *, pausar: bool = True, **kwargs) -> requests.Response | None:
@@ -62,6 +122,7 @@ class ClienteHttp:
         if pausar:
             self.pausa()
         kwargs.setdefault("timeout", 30)
+        bloqueos_en_peticion = 0
         for intento in range(self.reintentos + 1):
             headers = {"User-Agent": random.choice(AGENTES), **kwargs.pop("headers", {})}
             try:
@@ -73,12 +134,16 @@ class ClienteHttp:
                 time.sleep(espera if intento < self.reintentos else 0)
                 continue
             if r.status_code == 200:
-                self.bloqueos_seguidos = 0
+                self.limitado = False
                 return r
             if r.status_code in (404, 410):
                 return None
             if r.status_code in (429, 999, 403, 503) or r.status_code >= 500:
                 self.limitado = True
+                self._429_en_consulta += 1
+                bloqueos_en_peticion += 1
+                self.bloqueos_seguidos += 1
+                self._penalizar_proxy_actual()
                 ra = r.headers.get("Retry-After")
                 espera = float(ra) if ra and ra.isdigit() else min(self.espera_base * (2 ** intento), 300)
                 espera *= random.uniform(0.8, 1.3)
@@ -89,8 +154,7 @@ class ClienteHttp:
                 continue
             log.info("[%s] Respuesta inesperada HTTP %s en %s", self.fuente, r.status_code, url[:120])
             return None
-        self.bloqueos_seguidos += 1
-        if self.bloqueos_seguidos >= 3:
+        if bloqueos_en_peticion >= 1 and self.bloqueos_seguidos >= 3:
             raise FuenteBloqueada(f"{self.fuente} bloqueó varias consultas seguidas")
         return None
 
@@ -100,6 +164,9 @@ def explicar_error(fuente: str, e: Exception) -> str:
     nombre = {"linkedin": "LinkedIn", "indeed": "Indeed", "google": "Google Jobs", "computrabajo": "Computrabajo",
               "coursera": "Coursera", "edx": "edX", "platzi": "Platzi"}.get(fuente, fuente)
     texto = str(e)
+    if isinstance(e, ConsultaLinkedInAbortada):
+        return (f"{nombre} limitó esta consulta durante demasiado tiempo (HTTP 429). "
+                "Se pasó a la siguiente consulta; reanude la corrida más tarde o configure proxies.")
     if isinstance(e, FuenteBloqueada) or "429" in texto or "999" in texto or "blocked" in texto.lower():
         return (f"{nombre} está limitando o bloqueando las consultas. Se guardó lo que ya se había extraído. "
                 f"Reintente más tarde (la corrida se puede reanudar), baje el ritmo o configure proxies.")
