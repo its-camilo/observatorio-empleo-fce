@@ -9,7 +9,7 @@ from sqlalchemy.orm import Session
 
 from observatorio.db.modelos import CatalogoHabilidad, CatalogoIdioma
 from observatorio.pipeline.habilidades import _NIVEL, _NIVEL_LEGIBLE
-from observatorio.texto import plegar
+from observatorio.texto import normalizar_clave, plegar
 
 _NIVEL_RX = re.compile(rf"\b{_NIVEL}\b", re.I)
 
@@ -25,6 +25,21 @@ class IdiomaDetectado:
 class HabilidadDetectada:
     habilidad: str
     texto: str
+
+
+def _colapsar_por_nombre(items: list[tuple[str, list[str]]]) -> list[tuple[str, list[str]]]:
+    """Unifica entradas del catálogo que solo difieren en mayúsculas/tildes (clave de dedup)."""
+    vistos: dict[str, tuple[str, list[str]]] = {}
+    for nombre, frases in items:
+        clave = normalizar_clave(nombre)
+        if clave not in vistos:
+            vistos[clave] = (nombre, [])
+        canon, acum = vistos[clave]
+        for f in frases:
+            if f not in acum:
+                acum.append(f)
+        vistos[clave] = (canon, acum)
+    return list(vistos.values())
 
 
 def _frases_por_nombre(items: list[tuple[str, list[str]]]) -> list[tuple[str, str]]:
@@ -57,14 +72,16 @@ class DetectorHabilidadesIdiomas:
                 hab = [(k, v) for k, v in HABILIDADES_BLANDAS.items()]
             if not idi:
                 idi = [(k, [p]) for k, p in IDIOMAS.items()]
-        return cls(habilidades=hab, idiomas=idi)
+        return cls(habilidades=_colapsar_por_nombre(hab), idiomas=_colapsar_por_nombre(idi))
 
     def detectar_blandas(self, texto: str) -> list[HabilidadDetectada]:
         t = plegar(texto or "")
         halladas: dict[str, HabilidadDetectada] = {}
         for nombre, frase in self._hab:
             if re.search(rf"\b{re.escape(frase)}\b", t):
-                halladas.setdefault(nombre, HabilidadDetectada(habilidad=nombre, texto=frase))
+                clave = normalizar_clave(nombre)
+                if clave not in halladas:
+                    halladas[clave] = HabilidadDetectada(habilidad=nombre, texto=frase)
         return list(halladas.values())
 
     def detectar_idiomas(self, texto: str) -> list[IdiomaDetectado]:
@@ -87,9 +104,11 @@ class DetectorHabilidadesIdiomas:
                         )
                     if "bilingue" in m.group(0) or "bilingual" in m.group(0):
                         nivel = nivel or "bilingüe"
-                    previo = resultado.get(idioma)
+                    previo = resultado.get(normalizar_clave(idioma))
                     if previo is None or (not previo.nivel and nivel):
-                        resultado[idioma] = IdiomaDetectado(idioma=idioma, nivel=nivel or None, texto=m.group(0))
+                        resultado[normalizar_clave(idioma)] = IdiomaDetectado(
+                            idioma=idioma, nivel=nivel or None, texto=m.group(0)
+                        )
         return list(resultado.values())
 
     def texto_idiomas(self, items: list[IdiomaDetectado]) -> str:

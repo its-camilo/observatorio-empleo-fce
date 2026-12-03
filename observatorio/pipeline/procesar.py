@@ -8,6 +8,7 @@ from dataclasses import dataclass, field
 from datetime import date, timedelta
 
 from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from observatorio.db.crudas import (
@@ -25,6 +26,7 @@ from observatorio.pipeline.limpieza import normalizar_cruda
 from observatorio.pipeline.no_catalogados import contar_no_catalogados
 from observatorio.pipeline.software import DetectorSoftware
 from observatorio.pipeline.valor_formativo import oferta_tiene_valor_formativo, tiene_descripcion_util
+from observatorio.texto import normalizar_clave
 from observatorio.capitales import es_capital_departamental
 from observatorio.cupos_guardadas import ControlCuposGuardadas, presupuestos_guardadas
 from observatorio.pipeline.nivel_experiencia import nivel_permitido, niveles_efectivos
@@ -113,17 +115,44 @@ class Procesador:
                 por_id[o.id_oferta] = o
         return por_clave, por_id
 
+    def _dedup_por_clave(self, items: list, clave_fn, nombre_attr: str) -> list:
+        vistos: dict[str, object] = {}
+        for x in items:
+            k = normalizar_clave(clave_fn(x))
+            if not k or k in vistos:
+                continue
+            vistos[k] = x
+        return list(vistos.values())
+
     def _aplicar_software(self, o: Oferta) -> None:
-        dets = self.detector.detectar(o.cargo, o.descripcion or "", o.empresa or "")
-        if o.softwares:  # oferta ya guardada: borrar primero para no chocar con la restricción única
-            for x in list(o.softwares):
-                self.s.delete(x)
-            o.softwares = []
-            self.s.flush()
-        o.softwares = [OfertaSoftware(software=d.software, grupo_software=d.grupo, texto_encontrado=d.texto_encontrado[:255],
-                                      carrera=o.carrera, semestre=o.semestre, corte=o.corte) for d in dets]
-        o.num_softwares = len(dets)
-        self._aplicar_habilidades_idiomas(o)
+        try:
+            with self.s.begin_nested():
+                dets = self._dedup_por_clave(
+                    self.detector.detectar(o.cargo, o.descripcion or "", o.empresa or ""),
+                    lambda d: d.software,
+                    "software",
+                )
+                if o.softwares:  # oferta ya guardada: borrar primero para no chocar con la restricción única
+                    for x in list(o.softwares):
+                        self.s.delete(x)
+                    o.softwares = []
+                    self.s.flush()
+                o.softwares = [
+                    OfertaSoftware(
+                        software=d.software,
+                        grupo_software=d.grupo,
+                        texto_encontrado=d.texto_encontrado[:255],
+                        carrera=o.carrera,
+                        semestre=o.semestre,
+                        corte=o.corte,
+                    )
+                    for d in dets
+                ]
+                o.num_softwares = len(dets)
+                self._aplicar_habilidades_idiomas(o)
+                self.s.flush()
+        except IntegrityError as e:
+            log.warning("Oferta %s: duplicado residual en detecciones (%s); se omite esta actualización", o.id_oferta, e.orig)
 
     def _aplicar_habilidades_idiomas(self, o: Oferta) -> None:
         texto = f"{o.cargo}\n{o.descripcion or ''}"
@@ -135,9 +164,18 @@ class Procesador:
             for x in list(o.idiomas_detectados):
                 self.s.delete(x)
             o.idiomas_detectados = []
-            self.s.flush()
-        blandas = self.detector_gc.detectar_blandas(texto)
-        idiomas = self.detector_gc.detectar_idiomas(texto)
+        # borrar primero para no chocar con la restricción única (mismo patrón que softwares)
+        self.s.flush()
+        blandas = self._dedup_por_clave(
+            self.detector_gc.detectar_blandas(texto),
+            lambda h: h.habilidad,
+            "habilidad",
+        )
+        idiomas = self._dedup_por_clave(
+            self.detector_gc.detectar_idiomas(texto),
+            lambda i: i.idioma,
+            "idioma",
+        )
         o.habilidades_blandas = self.detector_gc.texto_blandas(blandas) or None
         o.idiomas = self.detector_gc.texto_idiomas(idiomas)[:255] or None
         o.habilidades = [
@@ -205,8 +243,22 @@ class Procesador:
         for u in unicas:
             previa = por_id.get(u["id_oferta"])
             if previa is None:
-                previa = next((e for e in por_clave.get(u["clave_dedup"], [])
-                               if _cerca(e.fecha_publicacion, u.get("fecha_publicacion"), self.dedup_dias)), None)
+                previa = next(
+                    (
+                        e
+                        for e in por_clave.get(u["clave_dedup"], [])
+                        if _cerca(
+                            e.fecha_publicacion,
+                            u.get("fecha_publicacion"),
+                            self.dedup_dias,
+                            id_fuente_a=e.id_fuente,
+                            id_fuente_b=u.get("id_fuente"),
+                            desc_a=e.descripcion,
+                            desc_b=u.get("descripcion"),
+                        )
+                    ),
+                    None,
+                )
             if previa is None:
                 nuevas.append(u)
                 continue

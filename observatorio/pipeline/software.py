@@ -15,7 +15,7 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass, field
 
-from observatorio.texto import plegar
+from observatorio.texto import normalizar_clave, plegar
 
 VENTANA_CONTEXTO = 120
 _BORDE_IZQ = r"(?<![A-Za-z0-9_ñÑ])"
@@ -85,15 +85,27 @@ class DetectorSoftware:
     def desde_bd(cls, s) -> "DetectorSoftware":
         from observatorio.db.modelos import Catalogo
 
-        defs = []
+        por_clave: dict[str, SoftwareDef] = {}
         for c in s.query(Catalogo).all():
-            defs.append(SoftwareDef(
-                software=c.software, grupo=c.grupo, activo=c.activo,
-                contexto=[w for w in (c.contexto or "").split(",")],
-                sinonimos=[SinonimoDef(x.texto, x.sensible_mayusculas, x.requiere_contexto, x.patron_exclusion)
-                           for x in c.sinonimos] or [SinonimoDef(c.software)],
-            ))
-        return cls(defs)
+            clave = normalizar_clave(c.software)
+            sin = [
+                SinonimoDef(x.texto, x.sensible_mayusculas, x.requiere_contexto, x.patron_exclusion)
+                for x in c.sinonimos
+            ] or [SinonimoDef(c.software)]
+            if clave not in por_clave:
+                por_clave[clave] = SoftwareDef(
+                    software=c.software,
+                    grupo=c.grupo,
+                    activo=c.activo,
+                    contexto=[w for w in (c.contexto or "").split(",")],
+                    sinonimos=sin,
+                )
+                continue
+            existente = por_clave[clave]
+            existente.sinonimos.extend(sin)
+            if not existente.activo and c.activo:
+                existente.activo = True
+        return cls(list(por_clave.values()))
 
     # ------------------------------------------------------------------
     def _hay_contexto(self, software: str, plegado: str, ini: int, fin: int) -> bool:
@@ -120,7 +132,8 @@ class DetectorSoftware:
         encontrados: dict[str, Deteccion] = {}
         for comp in self._compilados:
             sw = comp.software
-            if sw.software in encontrados:
+            clave = normalizar_clave(sw.software)
+            if clave in encontrados:
                 continue
             objetivo = original if comp.sin.sensible_mayusculas else plegado
             for m in comp.regex.finditer(objetivo):
@@ -131,7 +144,7 @@ class DetectorSoftware:
                         continue
                 if comp.sin.requiere_contexto and not self._hay_contexto(sw.software, plegado, ini, fin):
                     continue
-                encontrados[sw.software] = Deteccion(sw.software, sw.grupo, original[ini:fin].strip())
+                encontrados[clave] = Deteccion(sw.software, sw.grupo, original[ini:fin].strip())
                 break
         return sorted(encontrados.values(), key=lambda d: d.software.lower())
 
