@@ -1,7 +1,12 @@
 """Corrida de punta a punta con ofertas sintéticas (sin red)."""
+from datetime import date, timedelta
+
 from observatorio import analisis
 from observatorio import orquestador as orq
 from observatorio.db.modelos import Oferta, OfertaCruda
+
+_FECHA_A = (date.today() - timedelta(days=5)).isoformat()
+_FECHA_B = (date.today() - timedelta(days=2)).isoformat()
 
 
 def crudas(sesion, id_ej, lista):
@@ -13,15 +18,15 @@ def crudas(sesion, id_ej, lista):
 
 BASE = [
     dict(fuente="LinkedIn", id_fuente="1", url="u1", cargo="Auxiliar Contable", empresa="Contadores SAS", ubicacion="Bogotá, Colombia",
-         fecha_publicacion="2026-11-01", descripcion="Manejo de Excel y Siigo", carrera="Contaduría Pública"),
+         fecha_publicacion=_FECHA_A, descripcion="Manejo de Excel y Siigo Nube", carrera="Contaduría Pública"),
     dict(fuente="Indeed", id_fuente="a", url="u2", cargo="AUXILIAR CONTABLE", empresa="Contadores S.A.S.", ubicacion="Bogotá, CUN, Colombia",
-         fecha_publicacion="2026-11-03", descripcion="Manejo de Excel y Siigo. Descripción más larga.", carrera="Contaduría Pública"),
-    dict(fuente="LinkedIn", id_fuente="2", url="u3", cargo="Mesero", empresa="Restaurante", ubicacion="Bogotá", fecha_publicacion="2026-11-03",
+         fecha_publicacion=_FECHA_B, descripcion="Manejo de Excel y Siigo Nube. Descripción más larga.", carrera="Contaduría Pública"),
+    dict(fuente="LinkedIn", id_fuente="2", url="u3", cargo="Mesero", empresa="Restaurante", ubicacion="Bogotá", fecha_publicacion=_FECHA_B,
          descripcion="Atención de mesas"),
     dict(fuente="Computrabajo", id_fuente="c1", url="u4", cargo="Analista de datos", empresa="Banco Y", ubicacion="Medellín, Antioquia",
          fecha_publicacion="Hace 2 días", descripcion="Profesional en Economía. Python, R y SQL. Power BI. Inglés B2.", carrera="Economía"),
     dict(fuente="LinkedIn", id_fuente="3", url="u5", cargo="Analista contable", empresa="Lima SAC", ubicacion="Lima, Perú",
-         fecha_publicacion="2026-11-03", descripcion="Excel"),
+         fecha_publicacion=_FECHA_B, descripcion="Excel"),
 ]
 
 
@@ -88,7 +93,7 @@ def test_dudosa_usa_reglas_respaldo(sesion):
     orq.preparar(sesion, "2026-II", "inicio", "t1", fuentes=["linkedin"], limite_terminos=1, limite_ubicaciones=1, modo="prueba")
     sesion.commit()
     crudas(sesion, "t1", [dict(fuente="LinkedIn", id_fuente="9", url="u", cargo="Consultor Senior", empresa="Firma",
-                               ubicacion="Bogotá", fecha_publicacion="2026-11-01", carrera="Economía",
+                               ubicacion="Bogotá", fecha_publicacion=_FECHA_A, carrera="Economía",
                                descripcion="Profesional en economía con experiencia en finanzas y Excel avanzado")])
     ej = orq.consolidar(sesion, "t1")
     o = sesion.get(Oferta, "LI-9")
