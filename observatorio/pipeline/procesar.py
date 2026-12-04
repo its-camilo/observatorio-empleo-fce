@@ -20,7 +20,7 @@ from observatorio.db.crudas import (
 
 from observatorio.db.modelos import Ejecucion, NoCatalogado, Oferta, OfertaCruda, OfertaHabilidad, OfertaIdioma, OfertaSoftware, ahora
 from observatorio.pipeline.clasificacion import ClasificadorReglas, Clasificacion
-from observatorio.pipeline.dedup import _cerca, deduplicar
+from observatorio.pipeline.dedup import deduplicar, es_misma_publicacion_guardada
 from observatorio.pipeline.detector_habilidades_idiomas import DetectorHabilidadesIdiomas
 from observatorio.pipeline.limpieza import normalizar_cruda
 from observatorio.pipeline.no_catalogados import contar_no_catalogados
@@ -244,19 +244,7 @@ class Procesador:
             previa = por_id.get(u["id_oferta"])
             if previa is None:
                 previa = next(
-                    (
-                        e
-                        for e in por_clave.get(u["clave_dedup"], [])
-                        if _cerca(
-                            e.fecha_publicacion,
-                            u.get("fecha_publicacion"),
-                            self.dedup_dias,
-                            id_fuente_a=e.id_fuente,
-                            id_fuente_b=u.get("id_fuente"),
-                            desc_a=e.descripcion,
-                            desc_b=u.get("descripcion"),
-                        )
-                    ),
+                    (e for e in por_clave.get(u["clave_dedup"], []) if es_misma_publicacion_guardada(u, e)),
                     None,
                 )
             if previa is None:

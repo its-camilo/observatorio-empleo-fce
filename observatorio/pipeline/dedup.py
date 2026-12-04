@@ -1,12 +1,28 @@
 """Eliminación de duplicados (RF-08).
 
-Dos ofertas son la misma si coinciden empresa + cargo + ciudad normalizados,
-comparten ventana de fechas (cuando ambas tienen fecha), mismo id de fuente,
-o descripciones suficientemente parecidas. Sin fecha en una o ambas no basta
-por sí sola para fusionar. Se conserva la descripción más larga.
+Criterios (desde 2026-12): solo se fusionan publicaciones que son la misma oferta en la
+misma fuente:
+
+- Mismo ``id_oferta`` en el mismo lote.
+- Misma fuente y mismo ``id_fuente`` (repetición o republicación del mismo anuncio).
+- Misma fuente y misma URL (no vacía).
+- Misma fuente y coincidencia prácticamente exacta de cargo, empresa, ciudad y
+  descripción (tras normalización), sin ventanas de fechas ni similitud difusa.
+
+**Ya no se usa** (criterio anterior, más agresivo):
+
+- Agrupar por ``clave_dedup`` (empresa+cargo+ciudad) y fusionar si las fechas caían
+  dentro de N días.
+- Similitud de descripción por solapamiento de tokens (~35 %).
+- Cruces entre fuentes distintas (p. ej. LinkedIn vs Indeed) solo por empresa/cargo/ciudad.
+- Fusionar vacantes distintas en la misma fuente con distinto ``id_fuente`` por
+  parecerse en título y empresa.
+
+``clave_dedup`` se conserva en la fila guardada para índices e informes, no como
+criterio amplio de fusión.
 
 Si la empresa es genérica ("Importante empresa del sector"), la clave incluye
-el inicio de la descripción para no fusionar ofertas distintas.
+el inicio de la descripción para no fusionar ofertas distintas en otros contextos.
 """
 from __future__ import annotations
 
@@ -22,40 +38,55 @@ def clave_dedup(empresa: str, cargo: str, ciudad: str, descripcion: str = "") ->
     return base
 
 
-def _tokens_descripcion(desc: str | None) -> set[str]:
-    return {t for t in normalizar_clave(desc or "").split() if len(t) > 2}
+def _texto_exacto_publicacion(cargo: str | None, empresa: str | None, ciudad: str | None, descripcion: str | None) -> str:
+    return "|".join(
+        (
+            clave_cargo(cargo or ""),
+            clave_empresa(empresa or ""),
+            clave_ciudad_dedup(ciudad or ""),
+            normalizar_clave(descripcion or ""),
+        )
+    )
 
 
-def _descripciones_compatibles(a: str | None, b: str | None) -> bool:
-    """Evita fusionar ofertas con mismo cargo/empresa pero puestos distintos."""
-    if not a or not b:
+def es_misma_publicacion(a: dict, b: dict) -> bool:
+    """True solo si ambas filas representan la misma publicación en la misma fuente."""
+    if a.get("id_oferta") and a.get("id_oferta") == b.get("id_oferta"):
         return True
-    if min(len(a), len(b)) < 48:
-        return True
-    ta, tb = _tokens_descripcion(a), _tokens_descripcion(b)
-    if not ta or not tb:
-        return True
-    inter = len(ta & tb)
-    return inter / min(len(ta), len(tb)) >= 0.35
-
-
-def _cerca(
-    a: date | None,
-    b: date | None,
-    dias: int,
-    *,
-    id_fuente_a: str | None = None,
-    id_fuente_b: str | None = None,
-    desc_a: str | None = None,
-    desc_b: str | None = None,
-) -> bool:
-    if id_fuente_a and id_fuente_b and id_fuente_a == id_fuente_b:
-        return _descripciones_compatibles(desc_a, desc_b)
-    if a is None or b is None:
+    fa, fb = (a.get("fuente") or "").strip(), (b.get("fuente") or "").strip()
+    if not fa or fa != fb:
         return False
-    if abs((a - b).days) >= dias:
-        return False
-    return _descripciones_compatibles(desc_a, desc_b)
+    id_a, id_b = (a.get("id_fuente") or "").strip(), (b.get("id_fuente") or "").strip()
+    if id_a and id_b and id_a == id_b:
+        return True
+    url_a, url_b = (a.get("url") or "").strip(), (b.get("url") or "").strip()
+    if url_a and url_b and url_a == url_b:
+        return True
+    if not id_a or not id_b or id_a != id_b:
+        # Sin mismo id/URL: exige coincidencia literal del texto publicado (misma fuente).
+        return _texto_exacto_publicacion(
+            a.get("cargo"), a.get("empresa"), a.get("ciudad"), a.get("descripcion")
+        ) == _texto_exacto_publicacion(
+            b.get("cargo"), b.get("empresa"), b.get("ciudad"), b.get("descripcion")
+        )
+    return False
+
+
+def es_misma_publicacion_guardada(oferta: dict, existente) -> bool:
+    """Compara una oferta normalizada con un modelo ``Oferta`` guardado."""
+    return es_misma_publicacion(
+        oferta,
+        {
+            "id_oferta": existente.id_oferta,
+            "fuente": existente.fuente,
+            "id_fuente": existente.id_fuente,
+            "url": existente.url,
+            "cargo": existente.cargo,
+            "empresa": existente.empresa or "",
+            "ciudad": existente.ciudad,
+            "descripcion": existente.descripcion,
+        },
+    )
 
 
 def _largo(o: dict) -> int:
@@ -63,52 +94,20 @@ def _largo(o: dict) -> int:
 
 
 def deduplicar(ofertas: list[dict], dias: int = 7) -> tuple[list[dict], int]:
-    """Deduplica una lista de ofertas (dicts con clave_dedup, fecha_publicacion, descripcion, id_oferta).
+    """Deduplica un lote conservando la descripción más larga cuando fusiona.
 
-    Devuelve (únicas, duplicados_eliminados). Conserva la de descripción más
-    larga y le suma los términos de búsqueda de las otras.
+    ``dias`` se mantiene por compatibilidad de firma; ya no define fusión por fecha.
     """
-    por_id: dict[str, dict] = {}
+    _ = dias
+    unicas: list[dict] = []
     duplicados = 0
     for o in ofertas:
-        previo = por_id.get(o["id_oferta"])
-        if previo is None:
-            por_id[o["id_oferta"]] = o
+        destino = next((c for c in unicas if es_misma_publicacion(c, o)), None)
+        if destino is None:
+            unicas.append(o)
             continue
         duplicados += 1
-        por_id[o["id_oferta"]] = _fusionar(previo, o)
-
-    grupos: dict[str, list[dict]] = {}
-    for o in por_id.values():
-        grupos.setdefault(o["clave_dedup"], []).append(o)
-
-    unicas: list[dict] = []
-    for lista in grupos.values():
-        lista.sort(key=lambda x: (x.get("fecha_publicacion") or date.min))
-        clusters: list[dict] = []
-        for o in lista:
-            destino = next(
-                (
-                    c
-                    for c in clusters
-                    if _cerca(
-                        c.get("fecha_publicacion"),
-                        o.get("fecha_publicacion"),
-                        dias,
-                        id_fuente_a=c.get("id_fuente"),
-                        id_fuente_b=o.get("id_fuente"),
-                        desc_a=c.get("descripcion"),
-                        desc_b=o.get("descripcion"),
-                    )
-                ),
-                None,
-            )
-            if destino is None:
-                clusters.append(o)
-            else:
-                duplicados += 1
-                clusters[clusters.index(destino)] = _fusionar(destino, o)
-        unicas.extend(clusters)
+        unicas[unicas.index(destino)] = _fusionar(destino, o)
     return unicas, duplicados
 
 
@@ -126,17 +125,10 @@ def _fusionar(a: dict, b: dict) -> dict:
     return ganador
 
 
-def buscar_en_historial(oferta: dict, existentes: list, dias: int = 7):
-    """Devuelve la oferta guardada (modelo `Oferta`) que es duplicado de `oferta`, o None."""
+def buscar_en_historial(oferta: dict, existentes: list, dias: int = 7) -> object | None:
+    """Devuelve la oferta guardada duplicada de ``oferta``, o None."""
+    _ = dias
     for e in existentes:
-        if e.clave_dedup == oferta["clave_dedup"] and _cerca(
-            e.fecha_publicacion,
-            oferta.get("fecha_publicacion"),
-            dias,
-            id_fuente_a=e.id_fuente,
-            id_fuente_b=oferta.get("id_fuente"),
-            desc_a=e.descripcion,
-            desc_b=oferta.get("descripcion"),
-        ):
+        if es_misma_publicacion_guardada(oferta, e):
             return e
     return None

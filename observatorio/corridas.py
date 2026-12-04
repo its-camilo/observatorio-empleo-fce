@@ -366,12 +366,20 @@ def progreso(s: Session, ejec: Ejecucion, consultar_github: bool = False) -> dic
     filas = s.execute(select(Particion.fuente, Particion.estado, func.count(), func.sum(Particion.ofertas))
                       .where(Particion.id_ejecucion == ejec.id_ejecucion).group_by(Particion.fuente, Particion.estado)).all()
     por_fuente: dict[str, dict] = {}
-    tot = {"total": 0, "hechas": 0, "error": 0, "pendientes": 0}
+    tot = {"total": 0, "hechas": 0, "error": 0, "pendientes": 0, "omitidas_cupo": 0}
     for fuente, estado, n, ofertas in filas:
-        d = por_fuente.setdefault(NOMBRES_FUENTE.get(fuente, fuente), {"total": 0, "hechas": 0, "error": 0, "pendientes": 0, "ofertas": 0})
+        d = por_fuente.setdefault(
+            NOMBRES_FUENTE.get(fuente, fuente),
+            {"total": 0, "hechas": 0, "error": 0, "pendientes": 0, "omitidas_cupo": 0, "ofertas": 0},
+        )
         d["total"] += n
         d["ofertas"] += int(ofertas or 0)
-        clave = {"hecha": "hechas", "omitida": "hechas", "error": "error"}.get(estado, "pendientes")
+        if estado == "omitida":
+            d["omitidas_cupo"] += n
+            tot["omitidas_cupo"] += n
+            clave = "hechas"
+        else:
+            clave = {"hecha": "hechas", "error": "error"}.get(estado, "pendientes")
         d[clave] += n
         tot["total"] += n
         tot[clave] += n

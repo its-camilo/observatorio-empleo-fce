@@ -652,6 +652,17 @@ def extraer(s: Session, id_ejecucion: str, fuente: str, fragmento: int = 0, frag
         if resumen["bloqueada"]:
             log.warning("[%s] Se detiene este fragmento para no insistir; se puede reanudar más tarde", nombre)
             break
+    if resumen.get("cupo_fuente_alcanzado") or resumen.get("tope_alcanzado"):
+        omitidas_frag = 0
+        for p in particiones:
+            if p.estado == "pendiente":
+                p.estado = "omitida"
+                p.error = None
+                omitidas_frag += 1
+        if omitidas_frag:
+            resumen["omitidas_por_cupo"] = resumen.get("omitidas_por_cupo", 0) + omitidas_frag
+            commit_extraccion(s)
+            log.info("[%s] %d consultas marcadas omitidas (cupo u objetivo de extracción alcanzado)", nombre, omitidas_frag)
     return resumen
 
 
@@ -951,9 +962,15 @@ def finalizar(s: Session, ejec: Ejecucion, proc=None) -> None:
             errores.append(
                 f"{nombre} no devolvió ofertas en ninguna consulta. Puede ser un bloqueo silencioso de la fuente o un cambio en la página."
             )
+    omitidas_cupo = sum(1 for p in parts if p.estado == "omitida")
+    if omitidas_cupo:
+        errores.append(
+            f"{omitidas_cupo} consultas se omitieron porque el cupo de extracción (por fuente o fuente×carrera) "
+            "o el objetivo de crudas ya se alcanzó; no hace falta reanudarlas por ese motivo."
+        )
     pendientes = sum(1 for p in parts if p.estado == "pendiente")
     if pendientes:
-        errores.append(f"Quedaron {pendientes} consultas sin hacer (tiempo agotado o fuente bloqueada). "
+        errores.append(f"Quedaron {pendientes} consultas sin hacer (tiempo agotado, fuente bloqueada o error). "
                        f"Puede reanudar la corrida con el mismo id: {ejec.id_ejecucion}.")
     objetivo = objetivo_ofertas_corrida(leer_config(s), ejec.parametros)
     if objetivo > 0 and crudas >= objetivo:
