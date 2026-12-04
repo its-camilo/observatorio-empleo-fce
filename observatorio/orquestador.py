@@ -145,15 +145,16 @@ def preparar(
     max_por_particion: int | None = None,
     ejecutor: str | None = None,
     solo_consolidar: bool = False,
+    reconsolidar: bool = False,
 ) -> Ejecucion:
     sembrar_todo(s)
     cfg = leer_config(s)
     semestre, corte = normalizar_semestre(semestre), normalizar_corte(corte)
     id_ejecucion = id_ejecucion or f"{semestre}-{corte.lower()}-{uuid.uuid4().hex[:6]}"
     ejec = s.get(Ejecucion, id_ejecucion)
-    if solo_consolidar:
+    if solo_consolidar or reconsolidar:
         if ejec is None:
-            raise ValueError("solo_consolidar requiere un run-id de corrida existente")
+            raise ValueError(f"{'reconsolidar' if reconsolidar else 'solo_consolidar'} requiere un run-id de corrida existente")
         if (ejec.semestre, ejec.corte) != (semestre, corte):
             raise ValueError("Ese id de ejecución ya existe con otro semestre/corte")
         params = ejec.parametros or {}
@@ -165,11 +166,11 @@ def preparar(
             and n_particiones > 0
         ):
             raise ValueError(
-                "solo_consolidar exige presupuestos congelados y particiones de una corrida ya preparada"
+                "solo_consolidar/reconsolidar exigen presupuestos congelados y particiones de una corrida ya preparada"
             )
         ejec.ejecutado_por = ejecutado_por or ejec.ejecutado_por or os.getenv("GITHUB_ACTOR") or "local"
         ejec.estado = "en_curso"
-        ejec.fase = "procesando"
+        ejec.fase = "reconsolidando" if reconsolidar else "procesando"
         ejec.fin = None
         if ejecutor:
             ejec.ejecutor = ejecutor
@@ -178,7 +179,11 @@ def preparar(
                 f"{os.getenv('GITHUB_SERVER_URL', 'https://github.com')}/"
                 f"{os.getenv('GITHUB_REPOSITORY')}/actions/runs/{os.getenv('GITHUB_RUN_ID')}"
             )
-        log.info("Solo consolidación %s: se reutilizan crudas en BD (presupuestos congelados)", id_ejecucion)
+        log.info(
+            "%s %s: se reutilizan crudas en BD (presupuestos congelados)",
+            "Reconsolidación de corte" if reconsolidar else "Solo consolidación",
+            id_ejecucion,
+        )
         s.flush()
         return ejec
     if ejec is None:

@@ -45,10 +45,10 @@ on:
         type: string
         default: ""
       fase:
-        description: "completa = extracción + consolidación; solo_consolidar = solo procesar crudas ya en BD (run_id obligatorio)"
+        description: "completa = extracción + consolidación; solo_consolidar = procesar crudas de un run; reconsolidar = reescribir todo el corte (dedup nuevo, run_id ancla obligatorio)"
         required: false
         type: choice
-        options: [completa, solo_consolidar]
+        options: [completa, solo_consolidar, reconsolidar]
         default: completa
 
 concurrency:
@@ -90,14 +90,18 @@ jobs:
           if [ -n "$FUENTES_FILTRO" ]; then FARG="--fuentes $FUENTES_FILTRO"; fi
           SC=""
           if [ "${{ inputs.fase }}" = "solo_consolidar" ]; then SC="--solo-consolidar"; fi
+          RC=""
+          if [ "${{ inputs.fase }}" = "reconsolidar" ]; then RC="--reconsolidar"; fi
           python -m observatorio.run preparar --semestre "${{ inputs.semestre }}" --corte "${{ inputs.corte }}" \
             --run-id "${{ inputs.run_id }}" --ejecutado-por "${{ inputs.ejecutado_por || github.actor }}" \
-            --github-output "$GITHUB_OUTPUT" $EXTRA $FARG $SC
+            --github-output "$GITHUB_OUTPUT" $EXTRA $FARG $SC $RC
 
   extraer:
     name: Extraer ${{ matrix.fuente }}
     needs: preparar
-    if: ${{ inputs.fase != 'solo_consolidar' && needs.preparar.outputs.matriz_fuentes != '' }}
+    if: >-
+      ${{ inputs.fase != 'solo_consolidar' && inputs.fase != 'reconsolidar'
+          && needs.preparar.outputs.matriz_fuentes != '' }}
     strategy:
       fail-fast: false
       matrix:
@@ -125,6 +129,7 @@ jobs:
       ${{
         always() && needs.preparar.result == 'success' && (
           inputs.fase == 'solo_consolidar'
+          || inputs.fase == 'reconsolidar'
           || needs.extraer.result == 'success'
           || needs.extraer.result == 'failure'
           || needs.extraer.result == 'skipped'
@@ -142,9 +147,25 @@ jobs:
       - run: pip install -r requirements-scraper.txt
       - name: Procesar, deduplicar, clasificar y (si hace falta) mini corrida
         run: |
-          MINI=""
-          if [ "${{ inputs.fase }}" = "solo_consolidar" ]; then MINI="--sin-mini"; fi
-          python -m observatorio.run consolidar --run-id "${{ needs.preparar.outputs.run_id }}" $MINI
+          if [ "${{ inputs.fase }}" = "reconsolidar" ]; then
+            CONFIRM=$(python -c "from observatorio.normas_corrida import normalizar_semestre, normalizar_corte; print(f'{normalizar_semestre(\"${{ inputs.semestre }}\")}|{normalizar_corte(\"${{ inputs.corte }}\")}')")
+            mkdir -p respaldo
+            python -m observatorio.run reconsolidar --semestre "${{ inputs.semestre }}" --corte "${{ inputs.corte }}" \
+              --run-id "${{ needs.preparar.outputs.run_id }}" --confirmar "$CONFIRM" \
+              --respaldo "respaldo/ofertas_${{ inputs.semestre }}_${{ inputs.corte }}.json"
+          else
+            MINI=""
+            if [ "${{ inputs.fase }}" = "solo_consolidar" ]; then MINI="--sin-mini"; fi
+            python -m observatorio.run consolidar --run-id "${{ needs.preparar.outputs.run_id }}" $MINI
+          fi
+      - name: Respaldo JSON del corte (reconsolidar)
+        if: always() && inputs.fase == 'reconsolidar'
+        uses: actions/upload-artifact@v4
+        with:
+          name: respaldo-${{ inputs.semestre }}-${{ inputs.corte }}-pre-reconsolidar
+          path: respaldo/*.json
+          retention-days: 90
+          if-no-files-found: ignore
       - name: Exportar Excel del corte
         if: always()
         run: python -m observatorio.run exportar --semestre "${{ inputs.semestre }}" --corte "${{ inputs.corte }}" --salida "observatorio_${{ inputs.semestre }}_${{ inputs.corte }}.xlsx"
