@@ -11,6 +11,7 @@ Pasos sueltos (los usa GitHub Actions):
     python -m observatorio.run extraer    --run-id ID --fuente linkedin --fragmento 0 --fragmentos 4
     python -m observatorio.run cursos     --run-id ID
     python -m observatorio.run consolidar --run-id ID
+    python -m observatorio.run reconsolidar --semestre 2026-II --corte final --run-id ID --confirmar '2026-II|Final' [--respaldo respaldo.json]
     python -m observatorio.run reporte    --run-id ID
     python -m observatorio.run exportar   --semestre 2026-II --corte inicio --salida observatorio.xlsx
     python -m observatorio.run migrar     (crea/actualiza tablas con Alembic) | semilla
@@ -28,6 +29,7 @@ ACCIONES = (
     "completa", "preparar", "extraer", "extraer-fuente", "extraer-secuencial", "cursos", "consolidar", "reporte",
     "exportar", "migrar", "semilla", "purga-operativa", "purga-reglas", "cerrar-corrida", "cerrar-colgadas",
     "ajustar-proporciones", "backfill-habilidades", "backfill-sector", "refrescar-agregados",
+    "reconsolidar",
 )
 
 # Comandos de mantenimiento / export que no requieren id de ejecución de corrida.
@@ -39,6 +41,7 @@ ACCIONES_SIN_RUN_ID = frozenset({
     "backfill-habilidades",
     "backfill-sector",
     "refrescar-agregados",
+    "reconsolidar",
 })
 
 
@@ -125,6 +128,10 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--max", type=int, dest="max_por_particion", help="Máximo de ofertas por término y ciudad")
     p.add_argument("--sin-mini", action="store_true", help="No lanzar mini corrida al consolidar")
     p.add_argument("--solo-consolidar", action="store_true", help="Solo re-procesar crudas existentes (sin nueva extracción)")
+    p.add_argument("--reconsolidar", action="store_true", help="Preparar ancla para reconsolidación de corte (workflow fase=reconsolidar)")
+    p.add_argument("--confirmar", help="Token semestre|corte obligatorio para reconsolidar (p. ej. 2026-II|Final)")
+    p.add_argument("--respaldo", help="Ruta JSON para respaldo de ofertas del corte antes de reescribir")
+    p.add_argument("--dry-run", action="store_true", help="reconsolidar: solo imprime conteos, sin escribir")
     p.add_argument("--sin-cursos", action="store_true")
     p.add_argument("--ejecutado-por")
     p.add_argument("--salida", default="observatorio.xlsx")
@@ -197,11 +204,12 @@ def main(argv: list[str] | None = None) -> int:
                 a.max_por_particion,
                 ejecutor="github" if os.getenv("GITHUB_ACTIONS") else "local",
                 solo_consolidar=a.solo_consolidar,
+                reconsolidar=a.reconsolidar,
             )
             s.commit()
             max_m = float(os.getenv("OBSERVATORIO_MAX_MINUTOS_EXTRACCION", "320") or 320)
             filtro = [x.strip() for x in a.fuentes.split(",")] if a.fuentes else None
-            m_fuentes = [] if a.solo_consolidar else orq.matriz_extraccion_fuentes(s, e.id_ejecucion, max_m, filtro)
+            m_fuentes = [] if (a.solo_consolidar or a.reconsolidar) else orq.matriz_extraccion_fuentes(s, e.id_ejecucion, max_m, filtro)
             m = orq.matriz(s, e.id_ejecucion)
             print(json.dumps({"id_ejecucion": e.id_ejecucion, "matriz_fuentes": m_fuentes, "matriz": m}, ensure_ascii=False))
             if a.github_output:
@@ -247,6 +255,30 @@ def main(argv: list[str] | None = None) -> int:
             imprimir_reporte(e)
             if e.fase == "terminada":
                 return 0
+            return 0 if e.estado in ("completada", "incompleta") else 1
+        if a.accion == "reconsolidar":
+            if not (a.semestre and a.corte and a.run_id):
+                p.error("reconsolidar requiere --semestre, --corte y --run-id (ejecución ancla del corte)")
+            from pathlib import Path
+
+            from observatorio.reconsolidar import ejecutar_reconsolidacion_corte
+
+            try:
+                e, informe = ejecutar_reconsolidacion_corte(
+                    s,
+                    a.semestre,
+                    a.corte,
+                    a.run_id,
+                    confirmar=a.confirmar,
+                    respaldo_ruta=Path(a.respaldo) if a.respaldo else None,
+                    solo_simular=a.dry_run,
+                )
+                s.commit()
+            except Exception:
+                logging.exception("Reconsolidación falló para %s · %s", a.semestre, a.corte)
+                return 1
+            print(json.dumps(informe, ensure_ascii=False, indent=2))
+            imprimir_reporte(e)
             return 0 if e.estado in ("completada", "incompleta") else 1
         if a.accion == "cerrar-corrida":
             motivo = a.motivo or os.getenv("CORRIDA_CIERRE_MOTIVO") or "Workflow de GitHub Actions terminó con errores."
