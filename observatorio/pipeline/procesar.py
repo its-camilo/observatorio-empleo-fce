@@ -3,6 +3,7 @@ detección de softwares, idiomas/habilidades y guardado (RF-05..RF-08, RF-17, RF
 from __future__ import annotations
 
 import logging
+import os
 from collections import Counter
 from dataclasses import dataclass, field
 from datetime import date, timedelta
@@ -13,6 +14,9 @@ from sqlalchemy.orm import Session
 
 from observatorio.db.crudas import (
     ERRORES_CONEXION_BD,
+    asegurar_sesion_activa,
+    commit_extraccion,
+    con_reintento_conexion,
     es_error_conexion_bd,
     esperar_backoff_reintento,
     recuperar_sesion_db,
@@ -35,7 +39,14 @@ from observatorio.texto import es_colombia, normalizar_clave
 
 log = logging.getLogger("observatorio.procesar")
 
-TAMANO_BLOQUE = 1500
+def _tamano_bloque_crudas() -> int:
+    try:
+        return max(50, int(os.getenv("OBSERVATORIO_TAMANO_BLOQUE_CRUDAS", "400")))
+    except ValueError:
+        return 400
+
+
+TAMANO_BLOQUE = _tamano_bloque_crudas()
 REINTENTOS_BLOQUE = 3
 
 
@@ -333,7 +344,9 @@ class Procesador:
             if not bloque:
                 break
             ids_bloque = [c.id for c in bloque]
+            ultimo: BaseException | None = None
             for intento in range(REINTENTOS_BLOQUE):
+                asegurar_sesion_activa(self.s)
                 try:
                     if intento > 0:
                         bloque = list(
@@ -348,7 +361,7 @@ class Procesador:
                         self.total.originales_nc.setdefault(k, v)
                     for k, v in r.ejemplo_nc.items():
                         self.total.ejemplo_nc.setdefault(k, v)
-                    self.s.commit()
+                    con_reintento_conexion(self.s, lambda: commit_extraccion(self.s))
                     log.info(
                         "Procesadas %d ofertas crudas: %d guardadas, %d duplicadas, %d no relevantes",
                         r.crudas,
@@ -358,20 +371,26 @@ class Procesador:
                     )
                     break
                 except ERRORES_CONEXION_BD as e:
-                    recuperar_sesion_db(self.s)
-                    try:
-                        self.s.refresh(self.ejec)
-                    except Exception:  # noqa: BLE001
-                        pass
-                    if intento >= REINTENTOS_BLOQUE - 1:
+                    ultimo = e
+                except Exception as e:  # noqa: BLE001
+                    if es_error_conexion_bd(e):
+                        ultimo = e
+                    else:
                         raise
-                    log.warning(
-                        "Conexión BD perdida en bloque (intento %d/%d); se reintenta: %s",
-                        intento + 1,
-                        REINTENTOS_BLOQUE,
-                        str(e).splitlines()[0][:200],
-                    )
-                    esperar_backoff_reintento(intento)
+                recuperar_sesion_db(self.s)
+                try:
+                    self.s.refresh(self.ejec)
+                except Exception:  # noqa: BLE001
+                    pass
+                if intento >= REINTENTOS_BLOQUE - 1:
+                    raise ultimo
+                log.warning(
+                    "Conexión BD perdida en bloque (intento %d/%d); se reintenta: %s",
+                    intento + 1,
+                    REINTENTOS_BLOQUE,
+                    str(ultimo).splitlines()[0][:200],
+                )
+                esperar_backoff_reintento(intento)
             else:
                 raise RuntimeError("bloque no procesado tras reintentos")
         return self.total

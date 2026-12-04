@@ -10,6 +10,7 @@ from observatorio import orquestador as orq
 from observatorio.db.modelos import Oferta, OfertaCruda
 from observatorio.reconsolidar import (
     _token_confirmacion,
+    antes_desde_respaldo,
     conteos_corte,
     ejecutar_reconsolidacion_corte,
     exportar_respaldo_corte,
@@ -83,6 +84,47 @@ def test_reconsolidar_dos_ejecuciones_mismo_corte(sesion, tmp_path: Path):
     assert ofertas_corte >= 1
     for ej in listar_ejecuciones_corte(sesion, "2026-II", "final"):
         assert ej.total_corte == info["despues"]["ofertas_incluidas"]
+
+
+def test_reanudar_no_borra_ofertas_ni_resetea_crudas(sesion, tmp_path: Path):
+    orq.preparar(sesion, "2026-II", "final", "rc-r1", fuentes=["linkedin"], limite_terminos=1, limite_ubicaciones=1, modo="prueba")
+    sesion.commit()
+    crudas(sesion, "rc-r1", BASE[:2])
+    orq.consolidar(sesion, "rc-r1")
+    n_ofertas = sesion.query(Oferta).filter_by(semestre="2026-II", corte="Final").count()
+    proc_true = sesion.query(OfertaCruda).filter_by(id_ejecucion="rc-r1", procesada=True).count()
+
+    # Simula corte a medias: una cruda vuelve a pendiente sin borrar ofertas.
+    fila = sesion.query(OfertaCruda).filter_by(id_ejecucion="rc-r1").first()
+    fila.procesada = False
+    sesion.commit()
+
+    respaldo_prev = tmp_path / "prev.json"
+    exportar_respaldo_corte(sesion, "2026-II", "final", respaldo_prev)
+    antes_archivo = antes_desde_respaldo(respaldo_prev)
+    assert antes_archivo is not None
+
+    _, info = ejecutar_reconsolidacion_corte(
+        sesion,
+        "2026-II",
+        "final",
+        "rc-r1",
+        confirmar="2026-II|Final",
+        reanudar=True,
+        antes_respaldo_ruta=respaldo_prev,
+    )
+    sesion.commit()
+
+    assert info["reanudar"] is True
+    assert info["antes"] == antes_archivo
+    assert info.get("ofertas_eliminadas", 0) == 0
+    assert info.get("crudas_reactivadas", 0) == 0
+    assert sesion.query(Oferta).filter_by(semestre="2026-II", corte="Final").count() >= n_ofertas
+    assert sesion.query(OfertaCruda).filter_by(id_ejecucion="rc-r1", procesada=True).count() >= proc_true
+
+
+def test_antes_desde_respaldo():
+    assert antes_desde_respaldo(Path("/no/existe.json")) is None
 
 
 def test_exportar_respaldo_corte(sesion, tmp_path: Path):

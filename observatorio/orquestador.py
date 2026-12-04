@@ -731,26 +731,34 @@ def _procesar_con_reintento(s: Session, ejec: Ejecucion, cfg: dict, intentos: in
     from observatorio.pipeline.procesar import Procesador
 
     proc = Procesador(s, ejec, cfg)
+    ultimo: BaseException | None = None
     for i in range(intentos):
+        asegurar_sesion_activa(s)
         try:
             proc.procesar_pendientes()
             return proc
         except ERRORES_CONEXION_BD as e:
-            recuperar_sesion_db(s)
-            try:
-                s.refresh(ejec)
-            except Exception:  # noqa: BLE001
-                pass
-            if i == intentos - 1:
+            ultimo = e
+        except Exception as e:  # noqa: BLE001
+            if es_error_conexion_bd(e):
+                ultimo = e
+            else:
                 raise
-            log.warning(
-                "Se perdió la conexión con la base al procesar (intento %d/%d); se reintenta: %s",
-                i + 1,
-                intentos,
-                str(e).splitlines()[0][:200],
-            )
-            esperar_backoff_reintento(i)
-            proc = Procesador(s, ejec, cfg)
+        recuperar_sesion_db(s)
+        try:
+            s.refresh(ejec)
+        except Exception:  # noqa: BLE001
+            pass
+        if i == intentos - 1:
+            raise ultimo  # type: ignore[misc]
+        log.warning(
+            "Se perdió la conexión con la base al procesar (intento %d/%d); se reintenta: %s",
+            i + 1,
+            intentos,
+            str(ultimo).splitlines()[0][:200],
+        )
+        esperar_backoff_reintento(i)
+        proc = Procesador(s, ejec, cfg)
     return proc
 
 

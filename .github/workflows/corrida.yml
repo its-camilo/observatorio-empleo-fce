@@ -50,6 +50,16 @@ on:
         type: choice
         options: [completa, solo_consolidar, reconsolidar]
         default: completa
+      reanudar:
+        description: "Solo con fase=reconsolidar: continúa sin borrar ofertas ya reinsertadas ni sobrescribir el respaldo inicial"
+        required: false
+        type: boolean
+        default: false
+      respaldo_run_id:
+        description: "reanudar: número del run de GHA que subió respaldo-*-pre-reconsolidar (p. ej. 47430944513)"
+        required: false
+        type: string
+        default: ""
 
 concurrency:
   group: observatorio-corrida-${{ inputs.semestre }}-${{ inputs.corte }}
@@ -145,25 +155,42 @@ jobs:
           cache: pip
           cache-dependency-path: requirements-scraper.txt
       - run: pip install -r requirements-scraper.txt
+      - name: Descargar respaldo pre-reconsolidar (reanudar)
+        if: inputs.fase == 'reconsolidar' && inputs.reanudar == true && inputs.respaldo_run_id != ''
+        uses: actions/download-artifact@v4
+        with:
+          name: respaldo-${{ inputs.semestre }}-${{ inputs.corte }}-pre-reconsolidar
+          path: respaldo
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          run-id: ${{ inputs.respaldo_run_id }}
       - name: Procesar, deduplicar, clasificar y (si hace falta) mini corrida
         run: |
           if [ "${{ inputs.fase }}" = "reconsolidar" ]; then
             CONFIRM=$(python -c "from observatorio.normas_corrida import normalizar_semestre, normalizar_corte; print(f'{normalizar_semestre(\"${{ inputs.semestre }}\")}|{normalizar_corte(\"${{ inputs.corte }}\")}')")
             mkdir -p respaldo
+            REANUDAR=""
+            if [ "${{ inputs.reanudar }}" = "true" ]; then REANUDAR="--reanudar"; fi
+            RESPALDO_ARGS=""
+            ANTES_RESP=""
+            if [ "${{ inputs.reanudar }}" != "true" ]; then
+              RESPALDO_ARGS="--respaldo respaldo/ofertas_${{ inputs.semestre }}_${{ inputs.corte }}.json"
+            elif [ -f "respaldo/ofertas_${{ inputs.semestre }}_${{ inputs.corte }}.json" ]; then
+              ANTES_RESP="--antes-respaldo respaldo/ofertas_${{ inputs.semestre }}_${{ inputs.corte }}.json"
+            fi
             python -m observatorio.run reconsolidar --semestre "${{ inputs.semestre }}" --corte "${{ inputs.corte }}" \
               --run-id "${{ needs.preparar.outputs.run_id }}" --confirmar "$CONFIRM" \
-              --respaldo "respaldo/ofertas_${{ inputs.semestre }}_${{ inputs.corte }}.json"
+              $REANUDAR $RESPALDO_ARGS $ANTES_RESP
           else
             MINI=""
             if [ "${{ inputs.fase }}" = "solo_consolidar" ]; then MINI="--sin-mini"; fi
             python -m observatorio.run consolidar --run-id "${{ needs.preparar.outputs.run_id }}" $MINI
           fi
       - name: Respaldo JSON del corte (reconsolidar)
-        if: always() && inputs.fase == 'reconsolidar'
+        if: always() && inputs.fase == 'reconsolidar' && inputs.reanudar != true
         uses: actions/upload-artifact@v4
         with:
           name: respaldo-${{ inputs.semestre }}-${{ inputs.corte }}-pre-reconsolidar
-          path: respaldo/*.json
+          path: respaldo/ofertas_${{ inputs.semestre }}_${{ inputs.corte }}.json
           retention-days: 90
           if-no-files-found: ignore
       - name: Exportar Excel del corte

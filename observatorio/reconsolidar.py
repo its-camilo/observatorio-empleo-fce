@@ -76,6 +76,20 @@ def conteos_corte(s, semestre: str, corte: str) -> ConteosCorte:
     return ConteosCorte(ofertas_incl, ofertas_tot, dup, crudas, crudas_proc, len(ejecs))
 
 
+def antes_desde_respaldo(ruta: Path) -> dict[str, int] | None:
+    """Lee conteos ANTES desde un JSON de respaldo (p. ej. artefacto pre-reconsolidar)."""
+    if not ruta.is_file():
+        return None
+    try:
+        data = json.loads(ruta.read_text(encoding="utf-8"))
+    except (json.JSONDecodeError, OSError):
+        return None
+    conteos = data.get("conteos")
+    if not isinstance(conteos, dict):
+        return None
+    return {k: int(conteos[k]) for k in ConteosCorte.__dataclass_fields__ if k in conteos}
+
+
 def exportar_respaldo_corte(s, semestre: str, corte: str, ruta: Path) -> dict[str, Any]:
     semestre = normalizar_semestre(semestre)
     corte = normalizar_corte(corte)
@@ -153,6 +167,8 @@ def ejecutar_reconsolidacion_corte(
     confirmar: str | None = None,
     respaldo_ruta: Path | None = None,
     solo_simular: bool = False,
+    reanudar: bool = False,
+    antes_respaldo_ruta: Path | None = None,
 ) -> tuple[Ejecucion, dict[str, Any]]:
     """Reconstruye ofertas del corte desde todas las crudas de sus ejecuciones."""
     from observatorio.parametros import leer_config
@@ -180,37 +196,52 @@ def ejecutar_reconsolidacion_corte(
         raise ValueError(f"No hay ejecuciones para {semestre_n} · {corte_n}")
 
     antes = conteos_corte(s, semestre_n, corte_n)
+    antes_informe = antes.as_dict()
+    cargado = antes_desde_respaldo(antes_respaldo_ruta) if antes_respaldo_ruta else None
+    if cargado:
+        antes_informe = cargado
     informe: dict[str, Any] = {
         "semestre": semestre_n,
         "corte": corte_n,
         "id_ejecucion_ancla": id_ejecucion_ancla,
         "ejecuciones": [e.id_ejecucion for e in ejecs],
-        "antes": antes.as_dict(),
+        "antes": antes_informe,
+        "antes_bd_al_lanzar": antes.as_dict(),
         "solo_simular": solo_simular,
+        "reanudar": reanudar,
     }
+    if antes_respaldo_ruta and cargado:
+        informe["antes_respaldo"] = str(antes_respaldo_ruta)
     log.info(
         "Reconsolidar %s · %s: ANTES ofertas_incluidas=%d duplicados_proceso(suma)=%d crudas=%d ejecuciones=%d",
         semestre_n,
         corte_n,
-        antes.ofertas_incluidas,
-        antes.duplicados_proceso_suma,
-        antes.crudas,
-        antes.ejecuciones,
+        antes_informe["ofertas_incluidas"],
+        antes_informe["duplicados_proceso_suma"],
+        antes_informe["crudas"],
+        antes_informe["ejecuciones"],
     )
     if solo_simular:
         informe["despues"] = informe["antes"]
         return ancla, informe
 
-    if respaldo_ruta:
-        informe["respaldo"] = str(respaldo_ruta)
-        exportar_respaldo_corte(s, semestre_n, corte_n, respaldo_ruta)
-
-    eliminadas = _eliminar_ofertas_corte(s, semestre_n, corte_n)
-    ids = [e.id_ejecucion for e in ejecs]
-    crudas_reset = _resetear_crudas_corte(s, ids)
-    _resetear_metricas_proceso(ejecs)
-    s.flush()
-    log.info("Eliminadas %d filas en ofertas del corte; %d crudas marcadas no procesadas", eliminadas, crudas_reset)
+    eliminadas = 0
+    crudas_reset = 0
+    if reanudar:
+        log.info(
+            "Reanudar reconsolidación: se conservan ofertas ya insertadas y crudas con procesada=true; "
+            "solo se reprocesan crudas pendientes"
+        )
+    else:
+        if respaldo_ruta:
+            informe["respaldo"] = str(respaldo_ruta)
+            exportar_respaldo_corte(s, semestre_n, corte_n, respaldo_ruta)
+        eliminadas = _eliminar_ofertas_corte(s, semestre_n, corte_n)
+        ids = [e.id_ejecucion for e in ejecs]
+        crudas_reset = _resetear_crudas_corte(s, ids)
+        _resetear_metricas_proceso(ejecs)
+        s.flush()
+        log.info("Eliminadas %d filas en ofertas del corte; %d crudas marcadas no procesadas", eliminadas, crudas_reset)
 
     cfg = leer_config(s)
     total_proc = ResultadoProceso()
@@ -220,11 +251,23 @@ def ejecutar_reconsolidacion_corte(
 
     ultimo_proc = None
     for ej in ejecs:
+        pendientes = s.scalar(
+            select(func.count())
+            .select_from(OfertaCruda)
+            .where(OfertaCruda.id_ejecucion == ej.id_ejecucion, OfertaCruda.procesada.is_(False))
+        ) or 0
+        if reanudar and pendientes == 0:
+            log.info("Ejecución %s sin crudas pendientes; se omite reproceso", ej.id_ejecucion)
+            continue
         ej.fase = "procesando"
-        log.info("Reprocesando crudas de ejecución %s", ej.id_ejecucion)
+        log.info("Reprocesando crudas de ejecución %s (%d pendientes)", ej.id_ejecucion, pendientes)
         ultimo_proc = _procesar_con_reintento(s, ej, cfg)
-        ej.duplicados_proceso = ultimo_proc.total.duplicados
-        ej.no_relevantes = ultimo_proc.total.no_relevantes
+        if reanudar:
+            ej.duplicados_proceso = (ej.duplicados_proceso or 0) + ultimo_proc.total.duplicados
+            ej.no_relevantes = (ej.no_relevantes or 0) + ultimo_proc.total.no_relevantes
+        else:
+            ej.duplicados_proceso = ultimo_proc.total.duplicados
+            ej.no_relevantes = ultimo_proc.total.no_relevantes
         total_proc.sumar(ultimo_proc.total)
         commit_extraccion(s)
     if ultimo_proc is not None:
@@ -234,8 +277,12 @@ def ejecutar_reconsolidacion_corte(
     invalidar_caches_analitica()
     refrescar_agregados_corte(s, semestre_n, corte_n)
 
-    ancla.duplicados_proceso = total_proc.duplicados
-    ancla.no_relevantes = total_proc.no_relevantes
+    if reanudar:
+        ancla.duplicados_proceso = sum(int(e.duplicados_proceso or 0) for e in ejecs)
+        ancla.no_relevantes = sum(int(e.no_relevantes or 0) for e in ejecs)
+    else:
+        ancla.duplicados_proceso = total_proc.duplicados
+        ancla.no_relevantes = total_proc.no_relevantes
     proc_final = _ProcAgregado()
     proc_final.total = total_proc
     finalizar(s, ancla, proc_final)

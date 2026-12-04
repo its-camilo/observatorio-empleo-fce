@@ -131,6 +131,15 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--reconsolidar", action="store_true", help="Preparar ancla para reconsolidación de corte (workflow fase=reconsolidar)")
     p.add_argument("--confirmar", help="Token semestre|corte obligatorio para reconsolidar (p. ej. 2026-II|Final)")
     p.add_argument("--respaldo", help="Ruta JSON para respaldo de ofertas del corte antes de reescribir")
+    p.add_argument(
+        "--reanudar",
+        action="store_true",
+        help="reconsolidar: continúa un corte a medias sin borrar ofertas ni resetear crudas ya procesadas",
+    )
+    p.add_argument(
+        "--antes-respaldo",
+        help="reconsolidar: JSON de respaldo previo para conteos ANTES en el informe (p. ej. artefacto GHA)",
+    )
     p.add_argument("--dry-run", action="store_true", help="reconsolidar: solo imprime conteos, sin escribir")
     p.add_argument("--sin-cursos", action="store_true")
     p.add_argument("--ejecutado-por")
@@ -272,6 +281,8 @@ def main(argv: list[str] | None = None) -> int:
                     confirmar=a.confirmar,
                     respaldo_ruta=Path(a.respaldo) if a.respaldo else None,
                     solo_simular=a.dry_run,
+                    reanudar=a.reanudar,
+                    antes_respaldo_ruta=Path(a.antes_respaldo) if a.antes_respaldo else None,
                 )
                 s.commit()
             except Exception:
