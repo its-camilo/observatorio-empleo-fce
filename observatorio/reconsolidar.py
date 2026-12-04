@@ -85,7 +85,7 @@ def exportar_respaldo_corte(s, semestre: str, corte: str, ruta: Path) -> dict[st
     payload = {
         "semestre": semestre,
         "corte": corte,
-        "exportado_en": datetime.utcnow().isoformat() + "Z",
+        "exportado_en": datetime.now(UTC).isoformat().replace("+00:00", "Z"),
         "conteos": conteos_corte(s, semestre, corte).as_dict(),
         "ofertas": [
             {
