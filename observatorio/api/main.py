@@ -7,6 +7,7 @@ Despliegue:
 """
 from __future__ import annotations
 
+import inspect
 import logging
 import os
 from pathlib import Path
@@ -62,8 +63,16 @@ def _preparar_bd() -> None:
 
 
 def crear_app() -> FastAPI:
-    app = FastAPI(title="Observatorio de Empleo FCE", version=__version__, docs_url="/api/docs", openapi_url="/api/openapi.json",
-                  description="API del Observatorio de Empleo de la Facultad de Ciencias Económicas (UNAL).")
+    _fastapi_kw: dict = {
+        "title": "Observatorio de Empleo FCE",
+        "version": __version__,
+        "docs_url": "/api/docs",
+        "openapi_url": "/api/openapi.json",
+        "description": "API del Observatorio de Empleo de la Facultad de Ciencias Económicas (UNAL).",
+    }
+    if "telemetry" in inspect.signature(FastAPI).parameters:
+        _fastapi_kw["telemetry"] = {"tracing": False, "metrics": False, "logs": False}
+    app = FastAPI(**_fastapi_kw)
     app.add_middleware(GZipMiddleware, minimum_size=512)
     app.add_middleware(CORSMiddleware, allow_origins=["*"], allow_methods=["*"], allow_headers=["*"],
                        expose_headers=["Content-Disposition", "Mcp-Session-Id"])
