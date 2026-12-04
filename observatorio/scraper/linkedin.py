@@ -137,7 +137,7 @@ class LinkedIn:
         # JobSpy no expone headers ni cookies de invitado; solo backoff ante 429.
         ultimo: Exception | None = None
         for intento in range(self.http.reintentos + 1):
-            time.sleep(random.uniform(*self._pausa_jobspy) * (1.0 + 0.25 * intento))
+            self.http._dormir(random.uniform(*self._pausa_jobspy) * (1.0 + 0.25 * intento))
             try:
                 df = scrape_jobs(
                     site_name="linkedin",
@@ -174,7 +174,7 @@ class LinkedIn:
                     raise
                 espera = min(self.http.espera_base * (2**intento), 300) * random.uniform(0.8, 1.3)
                 log.info("[LinkedIn] JobSpy limitado (intento %d); espera %.0fs", intento + 1, espera)
-                time.sleep(espera)
+                self.http._dormir(espera)
         if ultimo is not None:
             raise ultimo
         return []

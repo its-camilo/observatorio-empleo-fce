@@ -68,12 +68,16 @@ def commit_extraccion(s: Session) -> None:
 
 
 def asegurar_sesion_activa(s: Session) -> None:
-    """Tras un error de BD, la sesión queda invalidada hasta hacer rollback."""
-    if not s.is_active:
-        try:
-            s.rollback()
-        except Exception:  # noqa: BLE001
-            pass
+    """Tras un error de BD, la sesión puede seguir "activa" pero con transacción inválida."""
+    try:
+        if not s.is_active:
+            recuperar_sesion_db(s)
+            return
+        tx = s.get_transaction()
+        if tx is not None and getattr(tx, "is_active", True) is False:
+            recuperar_sesion_db(s)
+    except Exception:  # noqa: BLE001
+        recuperar_sesion_db(s)
 
 
 ERRORES_CONEXION_BD = (OperationalError, ResourceClosedError, DisconnectionError, PendingRollbackError)
@@ -127,6 +131,7 @@ def con_reintento_conexion(s: Session, operacion, *, intentos: int = 3):
     """Ejecuta una operación de escritura/lectura; reintenta ante pérdida de conexión Neon."""
     ultimo: BaseException | None = None
     for i in range(intentos):
+        asegurar_sesion_activa(s)
         try:
             return operacion()
         except ERRORES_CONEXION_BD as e:
@@ -137,7 +142,8 @@ def con_reintento_conexion(s: Session, operacion, *, intentos: int = 3):
             else:
                 raise
         recuperar_sesion_db(s)
-        esperar_backoff_reintento(i)
+        if i < intentos - 1:
+            esperar_backoff_reintento(i)
     if ultimo is not None:
         raise ultimo
     raise RuntimeError("con_reintento_conexion agotado sin excepción")

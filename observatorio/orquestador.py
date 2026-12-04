@@ -25,6 +25,8 @@ from observatorio.db.crudas import (
     es_error_conexion_bd,
     insertar_cruda,
     ids_crudas_ejecucion_fuente,
+    liberar_conexion_para_espera,
+    recuperar_sesion_db,
 )
 from observatorio.db.modelos import Curso, Ejecucion, Oferta, OfertaCruda, Particion, TerminoBusqueda, ahora
 from observatorio.db.semilla import sembrar_todo
@@ -436,6 +438,8 @@ def extraer(s: Session, id_ejecucion: str, fuente: str, fragmento: int = 0, frag
     cfg_f = cfg["fuentes"].get(fuente, {})
     max_part = int((ejec.parametros or {}).get("max_por_particion") or cfg_f.get("max_por_particion", 100))
     extractor = crear_extractor(fuente, cfg_f)
+    if hasattr(extractor, "http"):
+        extractor.http.on_espera_larga = lambda: liberar_conexion_para_espera(s)
     nombre = NOMBRES_FUENTE[fuente]
     q = select(Particion).where(Particion.id_ejecucion == id_ejecucion, Particion.fuente == fuente,
                                 Particion.estado != "hecha").order_by(Particion.id)
@@ -535,6 +539,11 @@ def extraer(s: Session, id_ejecucion: str, fuente: str, fragmento: int = 0, frag
         )
         p.intentos += 1
         conocidos |= ids_crudas_ejecucion_fuente(s, id_ejecucion, nombre)
+        try:
+            commit_extraccion(s)
+        except ERRORES_CONEXION_BD:
+            con_reintento_conexion(s, lambda: commit_extraccion(s))
+        liberar_conexion_para_espera(s)
         n = 0
         particion_bloqueada = False
 
@@ -597,9 +606,9 @@ def extraer(s: Session, id_ejecucion: str, fuente: str, fragmento: int = 0, frag
             try:
                 commit_extraccion(s)
             except ERRORES_CONEXION_BD:
-                con_reintento_conexion(s, commit_extraccion)
+                con_reintento_conexion(s, lambda: commit_extraccion(s))
             log.warning("[%s] %s", nombre, p.error)
-        except ERRORES_CONEXION_BD as e:
+        except ERRORES_CONEXION_BD:
             asegurar_sesion_activa(s)
             p.estado = "error"
             p.error = (
@@ -610,9 +619,9 @@ def extraer(s: Session, id_ejecucion: str, fuente: str, fragmento: int = 0, frag
             p.ofertas += n
             resumen["ofertas"] += n
             try:
-                con_reintento_conexion(s, commit_extraccion)
+                con_reintento_conexion(s, lambda: commit_extraccion(s))
             except ERRORES_CONEXION_BD:
-                raise e
+                recuperar_sesion_db(s)
             log.warning("[%s] '%s' en %s: %s", nombre, p.termino, nombre_u, p.error)
         except Exception as e:  # noqa: BLE001 - una consulta fallida no detiene las demás
             if es_error_conexion_bd(e):
@@ -623,7 +632,7 @@ def extraer(s: Session, id_ejecucion: str, fuente: str, fragmento: int = 0, frag
                     p.estado = "error"
                     p.error = explicar_error(fuente, e)
                     resumen["errores"] += 1
-                    con_reintento_conexion(s, commit_extraccion)
+                    con_reintento_conexion(s, lambda: commit_extraccion(s))
                     log.warning("[%s] '%s' en %s: %s", nombre, p.termino, nombre_u, p.error)
             else:
                 asegurar_sesion_activa(s)
@@ -634,9 +643,9 @@ def extraer(s: Session, id_ejecucion: str, fuente: str, fragmento: int = 0, frag
                 p.ofertas += n
                 resumen["ofertas"] += n
                 try:
-                    con_reintento_conexion(s, commit_extraccion)
+                    con_reintento_conexion(s, lambda: commit_extraccion(s))
                 except ERRORES_CONEXION_BD:
-                    con_reintento_conexion(s, commit_extraccion)
+                    con_reintento_conexion(s, lambda: commit_extraccion(s))
         if detenido_por_tope:
             log.info("[%s] Objetivo de corrida alcanzado (%d ofertas crudas)", nombre, objetivo)
             break

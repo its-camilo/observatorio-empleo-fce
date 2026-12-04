@@ -5,6 +5,7 @@ import itertools
 import logging
 import random
 import time
+from collections.abc import Callable
 
 import requests
 
@@ -67,6 +68,8 @@ class ClienteHttp:
         self.max_segundos_consulta_bloqueada = 900.0
         self.max_consultas_bloqueadas_seguidas = 5
         self.pausa_fuente_bloqueada_seg = 20 * 60
+        self.on_espera_larga: Callable[[], None] | None = None
+        self._umbral_espera_larga_seg = 20.0
 
     def fijar_referer(self, url: str) -> None:
         self._referer = url
@@ -114,10 +117,18 @@ class ClienteHttp:
     def debe_enfriar_fuente(self) -> bool:
         return self._consultas_bloqueadas_seguidas >= self.max_consultas_bloqueadas_seguidas
 
+    def _dormir(self, segundos: float) -> None:
+        if segundos >= self._umbral_espera_larga_seg and self.on_espera_larga:
+            try:
+                self.on_espera_larga()
+            except Exception:  # noqa: BLE001
+                log.debug("[%s] liberar_bd antes de espera falló", self.fuente, exc_info=True)
+        time.sleep(segundos)
+
     def enfriar_fuente(self) -> None:
         espera = self.pausa_fuente_bloqueada_seg * random.uniform(0.9, 1.1)
         log.warning("[%s] Varias consultas bloqueadas seguidas; pausa %.0f s antes de seguir", self.fuente, espera)
-        time.sleep(espera)
+        self._dormir(espera)
         self._consultas_bloqueadas_seguidas = 0
 
     def consulta_supera_tope_bloqueo(self) -> bool:
@@ -152,7 +163,7 @@ class ClienteHttp:
     def pausa(self) -> None:
         lo, hi = self.retraso
         extra = 12.0 if self.limitado else 0.0
-        time.sleep(random.uniform(lo, hi) + extra)
+        self._dormir(random.uniform(lo, hi) + extra)
 
     def get(self, url: str, *, pausar: bool = True, **kwargs) -> requests.Response | None:
         return self.pedir("GET", url, pausar=pausar, **kwargs)
@@ -176,7 +187,8 @@ class ClienteHttp:
             except requests.RequestException as e:
                 espera = min(self.espera_base * (2 ** intento), 300) * random.uniform(0.6, 1.2)
                 log.info("[%s] Error de conexión (%s); reintento en %.0fs", self.fuente, type(e).__name__, espera)
-                time.sleep(espera if intento < self.reintentos else 0)
+                if intento < self.reintentos:
+                    self._dormir(espera)
                 continue
             if r.status_code == 200:
                 self.limitado = False
@@ -195,7 +207,7 @@ class ClienteHttp:
                 if intento < self.reintentos:
                     log.info("[%s] La fuente pidió bajar el ritmo (HTTP %s); espera %.0fs y reintenta",
                              self.fuente, r.status_code, espera)
-                    time.sleep(espera)
+                    self._dormir(espera)
                 continue
             log.info("[%s] Respuesta inesperada HTTP %s en %s", self.fuente, r.status_code, url[:120])
             return None
