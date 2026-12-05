@@ -21,10 +21,40 @@ def oferta(idf, empresa, cargo, ciudad, fecha, desc, termino="t", id_fuente=None
 
 def test_misma_fuente_id_y_texto_identico_es_duplicado():
     desc = "Buscamos analista con experiencia en NIIF."
-    a = oferta("LI-1", "Empresa", "Analista", "Bogotá", date(2026, 11, 1), desc, id_fuente="X-9")
-    b = oferta("LI-2", "Empresa", "Analista", "Bogotá", date(2026, 11, 5), desc, id_fuente="X-9")
+    d = date(2026, 11, 1)
+    a = oferta("LI-1", "Empresa", "Analista", "Bogotá", d, desc, id_fuente="X-9")
+    b = oferta("LI-2", "Empresa", "Analista", "Bogotá", d, desc, id_fuente="X-9")
     unicas, dup = deduplicar([a, b])
     assert dup == 1 and len(unicas) == 1
+
+
+def test_linkedin_mismo_id_fecha_distinta_no_es_duplicado():
+    desc = "Buscamos analista con experiencia en NIIF."
+    a = oferta("LI-1", "Empresa", "Analista", "Bogotá", date(2026, 11, 1), desc, id_fuente="X-9")
+    b = oferta("LI-2", "Empresa", "Analista", "Bogotá", date(2026, 11, 5), desc, id_fuente="X-9")
+    assert deduplicar([a, b])[1] == 0
+
+
+def test_computrabajo_ignora_fecha_si_el_resto_es_igual():
+    desc = "Oferta contable idéntica"
+    a = oferta(
+        "CT-1", "Empresa", "Analista", "Bogotá", date(2026, 11, 1), desc,
+        id_fuente="K-1", fuente="Computrabajo",
+    )
+    b = oferta(
+        "CT-2", "Empresa", "Analista", "Bogotá", date(2026, 11, 8), desc,
+        id_fuente="K-1", fuente="Computrabajo",
+    )
+    unicas, dup = deduplicar([a, b])
+    assert dup == 1 and len(unicas) == 1
+
+
+def test_cargo_distinto_mayusculas_no_colapsa_en_dedup():
+    """Dedup no aplica clave_cargo: solo igualdad literal del campo cargo."""
+    d = date(2026, 11, 1)
+    a = oferta("LI-1", "Empresa", "Analista", "Bogotá", d, "texto", id_fuente="id-1")
+    b = oferta("LI-2", "Empresa", "ANALISTA", "Bogotá", d, "texto", id_fuente="id-1")
+    assert deduplicar([a, b])[1] == 0
 
 
 def test_mismo_id_fuente_texto_distinto_no_es_duplicado():
@@ -66,8 +96,9 @@ def test_distinta_ciudad_no_es_duplicado():
 def test_misma_url_sin_id_y_texto_identico_es_duplicado():
     u = "https://example.com/j/abc"
     desc = "Oferta contable"
-    a = oferta("LI-1", "Empresa", "Analista", "Bogotá", date(2026, 11, 1), desc, url=u, id_fuente="")
-    b = oferta("LI-2", "Empresa", "Analista", "Bogotá", date(2026, 11, 2), desc, url=u, id_fuente="")
+    d = date(2026, 11, 1)
+    a = oferta("LI-1", "Empresa", "Analista", "Bogotá", d, desc, url=u, id_fuente="")
+    b = oferta("LI-2", "Empresa", "Analista", "Bogotá", d, desc, url=u, id_fuente="")
     unicas, dup = deduplicar([a, b])
     assert dup == 1 and len(unicas) == 1
 

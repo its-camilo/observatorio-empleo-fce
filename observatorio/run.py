@@ -78,7 +78,11 @@ def imprimir_reporte(e) -> None:
     print(f"Ejecución: {e.id_ejecucion}  ({e.semestre} · corte {e.corte})  estado: {e.estado}")
     print(f"Fuentes: {e.fuentes}")
     print(f"Ofertas encontradas: {e.ofertas_encontradas}  ·  guardadas (relevantes y nuevas): {e.ofertas_guardadas}")
-    print(f"Duplicados eliminados: {e.duplicados_eliminados}  ·  no relevantes descartadas: {e.no_relevantes}")
+    omit_ext = (e.parametros or {}).get("omitidas_extraccion") or 0
+    print(
+        f"Duplicados eliminados: {e.duplicados_eliminados}  ·  reencontradas al extraer (id ya visto): {omit_ext}"
+        f"  ·  no relevantes descartadas: {e.no_relevantes}"
+    )
     print(f"Total del corte: {e.total_corte} (meta {e.meta_ofertas})  ·  mini corrida: {'sí' if e.mini_corrida else 'no'}")
     print("Por fuente:", json.dumps(e.conteo_por_fuente or {}, ensure_ascii=False))
     print("Por carrera:", json.dumps(e.conteo_por_carrera or {}, ensure_ascii=False))
@@ -262,6 +266,11 @@ def main(argv: list[str] | None = None) -> int:
                 logging.exception("Consolidación falló para %s", a.run_id)
                 return 1
             imprimir_reporte(e)
+            if os.getenv("GITHUB_ACTIONS") and e.estado != "completada":
+                for err in (e.errores_detalle or [])[:10]:
+                    print(f"::warning title=Corrida {e.estado}::{str(err).replace(chr(10), ' ')}")
+                if not e.errores_detalle:
+                    print(f"::warning title=Corrida {e.estado}::La corrida terminó en estado {e.estado}.")
             if e.fase == "terminada":
                 return 0
             return 0 if e.estado in ("completada", "incompleta") else 1

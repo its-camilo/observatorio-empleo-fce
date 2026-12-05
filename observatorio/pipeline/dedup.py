@@ -1,39 +1,22 @@
 """Eliminación de duplicados (RF-08).
 
-Criterio actual (deduplicación mínima — «casi nunca» duplicar):
+Criterio: misma publicación literal en la misma fuente.
 
-- Misma **fuente**.
-- Mismo **id_fuente**, *o* si ambos carecen de id_fuente, la misma **URL** exacta
-  (no vacía).
-- Y **cargo**, **empresa**, **ciudad** y **descripción** idénticos tras normalización
-  mínima (espacios y mayúsculas; ver ``normalizar_clave`` / claves de cargo-empresa-ciudad).
+- Mismo **id_fuente**, *o* si ambos carecen de id_fuente, la misma **URL** exacta (no vacía).
+- Y los campos de contenido almacenados **idénticos** (``==``), sin normalización extra en dedup:
+  cargo, empresa, ciudad, descripción, url, sector, modalidad, tipo_oferta, nivel_experiencia.
+- **fecha_publicacion** entra en la comparación salvo en **Computrabajo** (fechas relativas en la fuente).
 
-Si cualquier campo difiere (p. ej. el aviso se actualizó en la fuente), **no** es
-duplicado aunque compartan id, URL o parezcan el mismo puesto.
+Si cualquier campo difiere, no es duplicado aunque compartan id o URL.
 
-**Antes** (criterio intermedio 2026-12, p. ej. commit 87849f4):
-
-- Duplicado si misma fuente y mismo ``id_fuente``, **sin** exigir igualdad de texto.
-- Duplicado si misma fuente y misma URL, **sin** exigir igualdad de texto.
-- Duplicado si misma fuente y texto normalizado cargo+empresa+ciudad+descripción
-  **aunque** ``id_fuente``/URL fueran distintos.
-
-**Aún más atrás** (criterio agresivo, ya retirado):
-
-- ``clave_dedup`` + ventana de fechas, similitud difusa de descripción, cruces entre
-  fuentes solo por empresa/cargo/ciudad.
-
-``clave_dedup`` se conserva en la fila guardada para índices e informes, no como
-criterio amplio de fusión.
+``clave_dedup`` se conserva en la fila guardada para índices e informes, no como criterio amplio de fusión.
 
 Si la empresa es genérica ("Importante empresa del sector"), la clave incluye
 el inicio de la descripción para no agrupar ofertas distintas en consultas por clave.
 """
 from __future__ import annotations
 
-from datetime import date
-
-from observatorio.texto import clave_cargo, clave_ciudad_dedup, clave_empresa, es_empresa_generica, hash_texto, normalizar_clave
+from observatorio.texto import clave_cargo, clave_ciudad_dedup, clave_empresa, es_empresa_generica, hash_texto
 
 
 def clave_dedup(empresa: str, cargo: str, ciudad: str, descripcion: str = "") -> str:
@@ -43,23 +26,69 @@ def clave_dedup(empresa: str, cargo: str, ciudad: str, descripcion: str = "") ->
     return base
 
 
-def _texto_exacto_publicacion(cargo: str | None, empresa: str | None, ciudad: str | None, descripcion: str | None) -> str:
-    return "|".join(
-        (
-            clave_cargo(cargo or ""),
-            clave_empresa(empresa or ""),
-            clave_ciudad_dedup(ciudad or ""),
-            normalizar_clave(descripcion or ""),
-        )
-    )
+FUENTES_SIN_FECHA_EN_DEDUP = frozenset({"Computrabajo"})
+
+CAMPOS_CONTENIDO_LITERAL = (
+    "cargo",
+    "empresa",
+    "ciudad",
+    "descripcion",
+    "url",
+    "sector",
+    "modalidad",
+    "tipo_oferta",
+    "nivel_experiencia",
+)
 
 
-def _texto_publicacion_coincide(a: dict, b: dict) -> bool:
-    return _texto_exacto_publicacion(
-        a.get("cargo"), a.get("empresa"), a.get("ciudad"), a.get("descripcion")
-    ) == _texto_exacto_publicacion(
-        b.get("cargo"), b.get("empresa"), b.get("ciudad"), b.get("descripcion")
-    )
+def _literal(v) -> str | None:
+    if v is None:
+        return None
+    if isinstance(v, str):
+        return v
+    return str(v)
+
+
+def oferta_como_dict_publicacion(oferta) -> dict:
+    """Campos de publicación desde un dict normalizado o un modelo ``Oferta``."""
+    if isinstance(oferta, dict):
+        return oferta
+    return {
+        "fuente": oferta.fuente,
+        "id_fuente": oferta.id_fuente,
+        "url": oferta.url,
+        "cargo": oferta.cargo,
+        "empresa": oferta.empresa or "",
+        "ciudad": oferta.ciudad,
+        "descripcion": oferta.descripcion,
+        "sector": oferta.sector,
+        "modalidad": oferta.modalidad,
+        "tipo_oferta": oferta.tipo_oferta,
+        "nivel_experiencia": oferta.nivel_experiencia,
+        "fecha_publicacion": oferta.fecha_publicacion,
+    }
+
+
+def contenido_publicacion_coincide(a: dict, b: dict) -> bool:
+    """Igualdad literal de contenido (sin normalizar de nuevo en dedup)."""
+    for campo in CAMPOS_CONTENIDO_LITERAL:
+        if _literal(a.get(campo)) != _literal(b.get(campo)):
+            return False
+    fuente = (a.get("fuente") or "").strip()
+    if fuente not in FUENTES_SIN_FECHA_EN_DEDUP:
+        if a.get("fecha_publicacion") != b.get("fecha_publicacion"):
+            return False
+    return True
+
+
+def sufijo_id_publicacion_distinta(oferta: dict) -> str:
+    """Sufijo estable cuando el mismo id_fuente tiene contenido distinto."""
+    payload = "|".join(_literal(oferta.get(c)) or "" for c in CAMPOS_CONTENIDO_LITERAL)
+    fuente = (oferta.get("fuente") or "").strip()
+    if fuente not in FUENTES_SIN_FECHA_EN_DEDUP:
+        fp = oferta.get("fecha_publicacion")
+        payload += f"|{fp.isoformat() if hasattr(fp, 'isoformat') else fp or ''}"
+    return f"#{hash_texto(payload)[:10]}"
 
 
 def _misma_ancla_fuente(a: dict, b: dict) -> bool:
@@ -78,25 +107,14 @@ def es_misma_publicacion(a: dict, b: dict) -> bool:
     fa, fb = (a.get("fuente") or "").strip(), (b.get("fuente") or "").strip()
     if not fa or fa != fb:
         return False
-    if not _texto_publicacion_coincide(a, b):
+    if not contenido_publicacion_coincide(a, b):
         return False
     return _misma_ancla_fuente(a, b)
 
 
 def es_misma_publicacion_guardada(oferta: dict, existente) -> bool:
     """Compara una oferta normalizada con un modelo ``Oferta`` guardado."""
-    return es_misma_publicacion(
-        oferta,
-        {
-            "fuente": existente.fuente,
-            "id_fuente": existente.id_fuente,
-            "url": existente.url,
-            "cargo": existente.cargo,
-            "empresa": existente.empresa or "",
-            "ciudad": existente.ciudad,
-            "descripcion": existente.descripcion,
-        },
-    )
+    return es_misma_publicacion(oferta, oferta_como_dict_publicacion(existente))
 
 
 def _largo(o: dict) -> int:
@@ -104,7 +122,7 @@ def _largo(o: dict) -> int:
 
 
 def deduplicar(ofertas: list[dict], dias: int = 7) -> tuple[list[dict], int]:
-    """Deduplica un lote conservando la descripción más larga cuando fusiona.
+    """Deduplica un lote conservando una fila por publicación literal idéntica.
 
     ``dias`` se mantiene por compatibilidad de firma; ya no define fusión por fecha.
     """
@@ -122,16 +140,12 @@ def deduplicar(ofertas: list[dict], dias: int = 7) -> tuple[list[dict], int]:
 
 
 def _fusionar(a: dict, b: dict) -> dict:
-    """Gana la de descripción más larga; se conservan los términos de ambas."""
+    """Conserva términos de búsqueda de ambas filas (mismo contenido)."""
     ganador, perdedor = (a, b) if _largo(a) >= _largo(b) else (b, a)
     ganador = dict(ganador)
     terminos = [t for t in dict.fromkeys(
         (ganador.get("termino_busqueda") or "").split("; ") + (perdedor.get("termino_busqueda") or "").split("; ")) if t]
     ganador["termino_busqueda"] = "; ".join(terminos)[:250]
-    if not ganador.get("fecha_publicacion"):
-        ganador["fecha_publicacion"] = perdedor.get("fecha_publicacion")
-    if not ganador.get("sector"):
-        ganador["sector"] = perdedor.get("sector")
     return ganador
 
 

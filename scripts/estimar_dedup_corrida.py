@@ -93,11 +93,10 @@ def main() -> None:
     print(f"Pares fusionables (criterio antiguo aprox., misma clave_dedup): {pares_legacy}")
     print(f"Pares fusionables (criterio nuevo): {pares_nuevo}")
     print(f"Pares que dejarían de fusionarse (muestra por clave_dedup): {max(0, pares_legacy - pares_nuevo)}")
+    omit = (ej.parametros or {}).get("omitidas_extraccion") or 0
     print(f"duplicados_eliminados en BD: {de} (duplicados_proceso en consolidación: {dp})")
-    print(
-        "Nota: duplicados_eliminados también suma ofertas ya conocidas al extraer (omitidas en partición); "
-        "solo duplicados_proceso refleja fusión en consolidación."
-    )
+    print(f"omitidas_extraccion (id reencontrado en la misma corrida, sin nuevo detalle): {omit}")
+    print("Nota: duplicados_eliminados = duplicados_proceso; las omitidas de extracción van aparte.")
 
 
 if __name__ == "__main__":
