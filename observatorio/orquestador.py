@@ -452,11 +452,9 @@ def extraer(s: Session, id_ejecucion: str, fuente: str, fragmento: int = 0, frag
         q = q.where(Particion.mini.is_(True))
     particiones = [p for p in s.scalars(q) if p.id % fragmentos == fragmento]
 
-    # Identificadores ya conocidos: no se vuelve a pedir su detalle (ahorra consultas)
+    # Identificadores ya vistos en esta ejecución (misma publicación reencontrada en otra consulta)
     conocidos = set(s.scalars(select(OfertaCruda.id_fuente).where(OfertaCruda.id_ejecucion == id_ejecucion,
                                                                  OfertaCruda.fuente == nombre)))
-    if cfg["dedup"].get("alcance", "global") == "global":
-        conocidos |= set(s.scalars(select(Oferta.id_fuente).where(Oferta.fuente == nombre)))
     inicio = time.time()
     objetivo = objetivo_ofertas_corrida(cfg, ejec.parametros)
     cupo_fuente = int((ejec.parametros or {}).get("presupuesto_fuentes", {}).get(fuente) or 0)
@@ -569,6 +567,7 @@ def extraer(s: Session, id_ejecucion: str, fuente: str, fragmento: int = 0, frag
                     resumen["cupo_carrera_alcanzado"] = True
                     break
                 if o.id_fuente in conocidos:
+                    p.omitidas = (p.omitidas or 0) + 1
                     continue
                 ubicacion_cruda = (o.ubicacion or "").strip() or nombre_u
                 if insertar_cruda(
@@ -821,14 +820,24 @@ def _ronda_extra_cupos_guardadas(s: Session, ejec: Ejecucion, cfg: dict) -> bool
 
 
 def consolidar(s: Session, id_ejecucion: str, permitir_mini: bool = True) -> Ejecucion:
+    from observatorio.pipeline.procesar import ResultadoProceso
+
     cfg = leer_config(s)
     ejec = s.get(Ejecucion, id_ejecucion)
     if ejec is None:
         raise ValueError(f"No existe la ejecución {id_ejecucion}")
     ejec.fase = "procesando"
+    ejec.duplicados_proceso = 0
+    ejec.no_relevantes = 0
     commit_extraccion(s)
+    acumulado = ResultadoProceso()
     try:
-        proc = _procesar_con_reintento(s, ejec, cfg)
+
+        def _sumar_proc(proc: "Procesador") -> "Procesador":
+            acumulado.sumar(proc.total)
+            return proc
+
+        proc = _sumar_proc(_procesar_con_reintento(s, ejec, cfg))
 
         # Mini corrida automática si no se llegó a la meta
         mini_cfg = cfg.get("mini_corrida") or {}
@@ -860,13 +869,14 @@ def consolidar(s: Session, id_ejecucion: str, permitir_mini: bool = True) -> Eje
                     asegurar_sesion_activa(s)
             ejec.fase = "procesando"
             s.commit()
-            proc = _procesar_con_reintento(s, ejec, cfg)
+            proc = _sumar_proc(_procesar_con_reintento(s, ejec, cfg))
 
         extra_cfg = cfg.get("ronda_extra_cupos") or {}
         if extra_cfg.get("habilitada", True):
             while _ronda_extra_cupos_guardadas(s, ejec, cfg):
-                proc = _procesar_con_reintento(s, ejec, cfg)
+                proc = _sumar_proc(_procesar_con_reintento(s, ejec, cfg))
 
+        proc.total = acumulado
         proc.guardar_no_catalogados()
         aplicar_tras_consolidar(s, ejec, cfg)
         from observatorio.agregados import refrescar_agregados_corte
@@ -932,8 +942,8 @@ def finalizar(s: Session, ejec: Ejecucion, proc=None) -> None:
             "excedente_cupo": previo.get("excedente_cupo", 0) + t.excedente_cupo,
             "filtradas_nivel": previo.get("filtradas_nivel", 0) + t.filtradas_nivel,
         }
-    # Duplicados = repetidas en el procesamiento + ya conocidas al extraer (no se pidió su detalle)
-    ejec.duplicados_eliminados = (ejec.duplicados_proceso or 0) + omitidas
+    ejec.duplicados_eliminados = ejec.duplicados_proceso or 0
+    ejec.parametros = {**(ejec.parametros or {}), "omitidas_extraccion": omitidas}
     guardadas = list(
         s.scalars(
             select(Oferta).where(

@@ -12,7 +12,8 @@ export type Progreso = {
 
 export type Ejecucion = {
   id_ejecucion: string; fecha: string; semestre: string; corte: string; ejecutado_por: string; fuentes: string;
-  ofertas_encontradas: number; duplicados_eliminados: number; errores: string | null; estado: string; modo: string;
+  ofertas_encontradas: number; duplicados_eliminados: number; omitidas_extraccion?: number | null;
+  duplicados_proceso?: number; errores: string | null; estado: string; modo: string;
   ejecutor: string; ofertas_guardadas: number; no_relevantes: number; total_corte: number; meta_ofertas: number;
   mini_corrida: boolean; conteo_por_fuente: Record<string, { encontradas: number; guardadas: number; consultas: number; consultas_con_error: number }> | null;
   conteo_por_carrera: Record<string, number> | null; errores_detalle: string[] | null; terminos_usados: string[] | null;
@@ -204,6 +205,9 @@ export function Reporte({ e }: { e: Ejecucion }) {
         <div><dt className="text-texto-suave">Ofertas encontradas</dt><dd>{e.ofertas_encontradas}</dd></div>
         <div><dt className="text-texto-suave">Guardadas (nuevas y relevantes)</dt><dd>{e.ofertas_guardadas}</dd></div>
         <div><dt className="text-texto-suave">Duplicados eliminados</dt><dd>{e.duplicados_eliminados}</dd></div>
+        {(e.omitidas_extraccion ?? 0) > 0 && (
+          <div><dt className="text-texto-suave">Reencontradas al extraer (id ya visto)</dt><dd>{e.omitidas_extraccion}</dd></div>
+        )}
         <div><dt className="text-texto-suave">No relevantes descartadas</dt><dd>{e.no_relevantes}</dd></div>
         <div><dt className="text-texto-suave">Total del corte / meta</dt><dd>{e.total_corte} / {e.meta_ofertas}</dd></div>
         <div><dt className="text-texto-suave">Mini corrida</dt><dd>{e.mini_corrida ? "sí" : "no"}</dd></div>

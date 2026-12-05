@@ -24,9 +24,13 @@ from observatorio.db.crudas import (
 
 from observatorio.db.modelos import Ejecucion, NoCatalogado, Oferta, OfertaCruda, OfertaHabilidad, OfertaIdioma, OfertaSoftware, ahora
 from observatorio.pipeline.clasificacion import ClasificadorReglas, Clasificacion
-from observatorio.pipeline.dedup import deduplicar, es_misma_publicacion_guardada
+from observatorio.pipeline.dedup import (
+    deduplicar,
+    es_misma_publicacion_guardada,
+    sufijo_id_publicacion_distinta,
+)
 from observatorio.pipeline.detector_habilidades_idiomas import DetectorHabilidadesIdiomas
-from observatorio.pipeline.limpieza import normalizar_cruda
+from observatorio.pipeline.limpieza import id_oferta, normalizar_cruda
 from observatorio.pipeline.no_catalogados import contar_no_catalogados
 from observatorio.pipeline.software import DetectorSoftware
 from observatorio.pipeline.valor_formativo import oferta_tiene_valor_formativo, tiene_descripcion_util
@@ -252,7 +256,14 @@ class Procesador:
         por_clave, por_id = self._existentes({u["clave_dedup"] for u in unicas}, {u["id_oferta"] for u in unicas})
         nuevas = []
         for u in unicas:
-            previa = por_id.get(u["id_oferta"])
+            candidata = por_id.get(u["id_oferta"])
+            previa = candidata if candidata and es_misma_publicacion_guardada(u, candidata) else None
+            if previa is None and candidata and (candidata.id_fuente or "") == (u.get("id_fuente") or ""):
+                u["id_oferta"] = id_oferta(
+                    u["fuente"],
+                    str(u["id_fuente"]),
+                    self.sufijo + sufijo_id_publicacion_distinta(u),
+                )
             if previa is None:
                 previa = next(
                     (e for e in por_clave.get(u["clave_dedup"], []) if es_misma_publicacion_guardada(u, e)),
@@ -262,12 +273,6 @@ class Procesador:
                 nuevas.append(u)
                 continue
             r.duplicados += 1
-            if len(u["descripcion"] or "") > len(previa.descripcion or ""):
-                previa.descripcion = u["descripcion"]
-                previa.url = u["url"] or previa.url
-                previa.sector = previa.sector or self._sector_oferta(u)
-                self._aplicar_software(previa)
-                r.actualizadas += 1
 
         # 3) clasificación: reglas; dudosas → regla de respaldo (sin LLM)
         clasif: dict[str, Clasificacion] = {}

@@ -429,4 +429,6 @@ def ejecucion_dict(e: Ejecucion) -> dict:
     d["presupuesto_fuentes"] = params.get("presupuesto_fuentes")
     d["presupuesto_carreras"] = params.get("presupuesto_carreras")
     d["logro_extraccion"] = params.get("logro_extraccion")
+    d["omitidas_extraccion"] = params.get("omitidas_extraccion")
+    d["duplicados_proceso"] = e.duplicados_proceso
     return d
