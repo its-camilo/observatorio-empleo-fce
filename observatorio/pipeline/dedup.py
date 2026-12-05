@@ -1,28 +1,33 @@
 """Eliminación de duplicados (RF-08).
 
-Criterios (desde 2026-12): solo se fusionan publicaciones que son la misma oferta en la
-misma fuente:
+Criterio actual (deduplicación mínima — «casi nunca» duplicar):
 
-- Mismo ``id_oferta`` en el mismo lote.
-- Misma fuente y mismo ``id_fuente`` (repetición o republicación del mismo anuncio).
-- Misma fuente y misma URL (no vacía).
-- Misma fuente y coincidencia prácticamente exacta de cargo, empresa, ciudad y
-  descripción (tras normalización), sin ventanas de fechas ni similitud difusa.
+- Misma **fuente**.
+- Mismo **id_fuente**, *o* si ambos carecen de id_fuente, la misma **URL** exacta
+  (no vacía).
+- Y **cargo**, **empresa**, **ciudad** y **descripción** idénticos tras normalización
+  mínima (espacios y mayúsculas; ver ``normalizar_clave`` / claves de cargo-empresa-ciudad).
 
-**Ya no se usa** (criterio anterior, más agresivo):
+Si cualquier campo difiere (p. ej. el aviso se actualizó en la fuente), **no** es
+duplicado aunque compartan id, URL o parezcan el mismo puesto.
 
-- Agrupar por ``clave_dedup`` (empresa+cargo+ciudad) y fusionar si las fechas caían
-  dentro de N días.
-- Similitud de descripción por solapamiento de tokens (~35 %).
-- Cruces entre fuentes distintas (p. ej. LinkedIn vs Indeed) solo por empresa/cargo/ciudad.
-- Fusionar vacantes distintas en la misma fuente con distinto ``id_fuente`` por
-  parecerse en título y empresa.
+**Antes** (criterio intermedio 2026-12, p. ej. commit 87849f4):
+
+- Duplicado si misma fuente y mismo ``id_fuente``, **sin** exigir igualdad de texto.
+- Duplicado si misma fuente y misma URL, **sin** exigir igualdad de texto.
+- Duplicado si misma fuente y texto normalizado cargo+empresa+ciudad+descripción
+  **aunque** ``id_fuente``/URL fueran distintos.
+
+**Aún más atrás** (criterio agresivo, ya retirado):
+
+- ``clave_dedup`` + ventana de fechas, similitud difusa de descripción, cruces entre
+  fuentes solo por empresa/cargo/ciudad.
 
 ``clave_dedup`` se conserva en la fila guardada para índices e informes, no como
 criterio amplio de fusión.
 
 Si la empresa es genérica ("Importante empresa del sector"), la clave incluye
-el inicio de la descripción para no fusionar ofertas distintas en otros contextos.
+el inicio de la descripción para no agrupar ofertas distintas en consultas por clave.
 """
 from __future__ import annotations
 
@@ -49,27 +54,33 @@ def _texto_exacto_publicacion(cargo: str | None, empresa: str | None, ciudad: st
     )
 
 
+def _texto_publicacion_coincide(a: dict, b: dict) -> bool:
+    return _texto_exacto_publicacion(
+        a.get("cargo"), a.get("empresa"), a.get("ciudad"), a.get("descripcion")
+    ) == _texto_exacto_publicacion(
+        b.get("cargo"), b.get("empresa"), b.get("ciudad"), b.get("descripcion")
+    )
+
+
+def _misma_ancla_fuente(a: dict, b: dict) -> bool:
+    """Mismo id_fuente, o ambos sin id y misma URL exacta."""
+    id_a, id_b = (a.get("id_fuente") or "").strip(), (b.get("id_fuente") or "").strip()
+    if id_a and id_b:
+        return id_a == id_b
+    if id_a or id_b:
+        return False
+    url_a, url_b = (a.get("url") or "").strip(), (b.get("url") or "").strip()
+    return bool(url_a and url_b and url_a == url_b)
+
+
 def es_misma_publicacion(a: dict, b: dict) -> bool:
-    """True solo si ambas filas representan la misma publicación en la misma fuente."""
-    if a.get("id_oferta") and a.get("id_oferta") == b.get("id_oferta"):
-        return True
+    """True solo si ambas filas son la misma publicación literal en la misma fuente."""
     fa, fb = (a.get("fuente") or "").strip(), (b.get("fuente") or "").strip()
     if not fa or fa != fb:
         return False
-    id_a, id_b = (a.get("id_fuente") or "").strip(), (b.get("id_fuente") or "").strip()
-    if id_a and id_b and id_a == id_b:
-        return True
-    url_a, url_b = (a.get("url") or "").strip(), (b.get("url") or "").strip()
-    if url_a and url_b and url_a == url_b:
-        return True
-    if not id_a or not id_b or id_a != id_b:
-        # Sin mismo id/URL: exige coincidencia literal del texto publicado (misma fuente).
-        return _texto_exacto_publicacion(
-            a.get("cargo"), a.get("empresa"), a.get("ciudad"), a.get("descripcion")
-        ) == _texto_exacto_publicacion(
-            b.get("cargo"), b.get("empresa"), b.get("ciudad"), b.get("descripcion")
-        )
-    return False
+    if not _texto_publicacion_coincide(a, b):
+        return False
+    return _misma_ancla_fuente(a, b)
 
 
 def es_misma_publicacion_guardada(oferta: dict, existente) -> bool:
@@ -77,7 +88,6 @@ def es_misma_publicacion_guardada(oferta: dict, existente) -> bool:
     return es_misma_publicacion(
         oferta,
         {
-            "id_oferta": existente.id_oferta,
             "fuente": existente.fuente,
             "id_fuente": existente.id_fuente,
             "url": existente.url,

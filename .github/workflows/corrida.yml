@@ -60,6 +60,11 @@ on:
         required: false
         type: string
         default: ""
+      respaldo_etiqueta:
+        description: "reconsolidar sin reanudar: sufijo del JSON/artefacto (p. ej. dedup-min-20251205). Vacío = timestamp UTC"
+        required: false
+        type: string
+        default: ""
 
 concurrency:
   group: observatorio-corrida-${{ inputs.semestre }}-${{ inputs.corte }}
@@ -173,7 +178,10 @@ jobs:
             RESPALDO_ARGS=""
             ANTES_RESP=""
             if [ "${{ inputs.reanudar }}" != "true" ]; then
-              RESPALDO_ARGS="--respaldo respaldo/ofertas_${{ inputs.semestre }}_${{ inputs.corte }}.json"
+              ETIQUETA="${{ inputs.respaldo_etiqueta }}"
+              if [ -z "$ETIQUETA" ]; then ETIQUETA=$(date -u +%Y%m%dT%H%MZ); fi
+              echo "respaldo_etiqueta=$ETIQUETA" >> "$GITHUB_ENV"
+              RESPALDO_ARGS="--respaldo respaldo/ofertas_${{ inputs.semestre }}_${{ inputs.corte }}_${ETIQUETA}.json"
             elif [ -f "respaldo/ofertas_${{ inputs.semestre }}_${{ inputs.corte }}.json" ]; then
               ANTES_RESP="--antes-respaldo respaldo/ofertas_${{ inputs.semestre }}_${{ inputs.corte }}.json"
             fi
@@ -189,8 +197,8 @@ jobs:
         if: always() && inputs.fase == 'reconsolidar' && inputs.reanudar != true
         uses: actions/upload-artifact@v4
         with:
-          name: respaldo-${{ inputs.semestre }}-${{ inputs.corte }}-pre-reconsolidar
-          path: respaldo/ofertas_${{ inputs.semestre }}_${{ inputs.corte }}.json
+          name: respaldo-${{ inputs.semestre }}-${{ inputs.corte }}-pre-reconsolidar-${{ env.respaldo_etiqueta }}
+          path: respaldo/ofertas_${{ inputs.semestre }}_${{ inputs.corte }}_${{ env.respaldo_etiqueta }}.json
           retention-days: 90
           if-no-files-found: ignore
       - name: Exportar Excel del corte
