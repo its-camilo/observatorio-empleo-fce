@@ -25,8 +25,12 @@ from observatorio.db.crudas import (
 from observatorio.db.modelos import Ejecucion, NoCatalogado, Oferta, OfertaCruda, OfertaHabilidad, OfertaIdioma, OfertaSoftware, ahora
 from observatorio.pipeline.clasificacion import ClasificadorReglas, Clasificacion
 from observatorio.pipeline.dedup import (
+    ancla_fuente,
     deduplicar,
+    es_misma_publicacion,
     es_misma_publicacion_guardada,
+    otra_publicacion_misma_ancla,
+    oferta_como_dict_publicacion,
     sufijo_id_publicacion_distinta,
 )
 from observatorio.pipeline.detector_habilidades_idiomas import DetectorHabilidadesIdiomas
@@ -130,6 +134,87 @@ class Procesador:
                 por_id[o.id_oferta] = o
         return por_clave, por_id
 
+    def _cargar_historial(
+        self, unicas: list[dict],
+    ) -> tuple[dict[str, list[Oferta]], dict[str, Oferta], dict[tuple[str, str], list[Oferta]]]:
+        por_clave, por_id = self._existentes(
+            {u["clave_dedup"] for u in unicas},
+            {u["id_oferta"] for u in unicas},
+        )
+        por_ancla: dict[tuple[str, str], list[Oferta]] = {}
+        por_fuente: dict[str, set[str]] = {}
+        for u in unicas:
+            fuente, idf = ancla_fuente(u)
+            if fuente and idf:
+                por_fuente.setdefault(fuente, set()).add(idf)
+        for fuente, idfs in por_fuente.items():
+            id_list = list(idfs)
+            for i in range(0, len(id_list), 400):
+                q = select(Oferta).where(Oferta.fuente == fuente, Oferta.id_fuente.in_(id_list[i : i + 400]))
+                if self.alcance != "global":
+                    q = q.where(Oferta.semestre == self.ejec.semestre, Oferta.corte == self.ejec.corte)
+                for o in self.s.scalars(q):
+                    clave = (o.fuente, o.id_fuente or "")
+                    por_ancla.setdefault(clave, []).append(o)
+                    por_id[o.id_oferta] = o
+                    por_clave.setdefault(o.clave_dedup, []).append(o)
+        return por_clave, por_id, por_ancla
+
+    def _duplicado_en_historial(
+        self,
+        u: dict,
+        por_clave: dict[str, list[Oferta]],
+        por_ancla: dict[tuple[str, str], list[Oferta]],
+        nuevas_bloque: list[dict],
+    ) -> bool:
+        for o in por_ancla.get(ancla_fuente(u), []):
+            if es_misma_publicacion_guardada(u, o):
+                return True
+        for o in por_clave.get(u["clave_dedup"], []):
+            if es_misma_publicacion_guardada(u, o):
+                return True
+        return any(es_misma_publicacion(u, v) for v in nuevas_bloque)
+
+    def _requiere_sufijo_contenido(
+        self,
+        u: dict,
+        por_ancla: dict[tuple[str, str], list[Oferta]],
+        nuevas_bloque: list[dict],
+    ) -> bool:
+        for o in por_ancla.get(ancla_fuente(u), []):
+            if otra_publicacion_misma_ancla(u, oferta_como_dict_publicacion(o)):
+                return True
+        return any(otra_publicacion_misma_ancla(u, v) for v in nuevas_bloque)
+
+    def _id_oferta_unico(
+        self,
+        u: dict,
+        por_id: dict[str, Oferta],
+        ids_bloque: set[str],
+        requiere_sufijo: bool,
+    ) -> str | None:
+        """Id libre o None si ya existe la misma publicación con ese id."""
+        variante = 0
+        forzar_sufijo = requiere_sufijo
+        while variante < 50:
+            suf = ""
+            if forzar_sufijo or variante:
+                suf = sufijo_id_publicacion_distinta(u, variante=variante)
+            candidato = id_oferta(u["fuente"], str(u["id_fuente"]), self.sufijo + suf)
+            existente = por_id.get(candidato)
+            if existente is not None and es_misma_publicacion_guardada(u, existente):
+                return None
+            if candidato in ids_bloque:
+                variante += 1
+                forzar_sufijo = True
+                continue
+            if existente is not None:
+                variante += 1
+                forzar_sufijo = True
+                continue
+            return candidato
+        raise RuntimeError(f"No se pudo asignar id_oferta único para {u.get('id_fuente')}")
+
     def _dedup_por_clave(self, items: list, clave_fn, nombre_attr: str) -> list:
         vistos: dict[str, object] = {}
         for x in items:
@@ -139,32 +224,35 @@ class Procesador:
             vistos[k] = x
         return list(vistos.values())
 
+    def _rellenar_detecciones(self, o: Oferta) -> None:
+        dets = self._dedup_por_clave(
+            self.detector.detectar(o.cargo, o.descripcion or "", o.empresa or ""),
+            lambda d: d.software,
+            "software",
+        )
+        if o.softwares:
+            for x in list(o.softwares):
+                self.s.delete(x)
+            o.softwares = []
+            self.s.flush()
+        o.softwares = [
+            OfertaSoftware(
+                software=d.software,
+                grupo_software=d.grupo,
+                texto_encontrado=d.texto_encontrado[:255],
+                carrera=o.carrera,
+                semestre=o.semestre,
+                corte=o.corte,
+            )
+            for d in dets
+        ]
+        o.num_softwares = len(dets)
+        self._aplicar_habilidades_idiomas(o)
+
     def _aplicar_software(self, o: Oferta) -> None:
         try:
             with self.s.begin_nested():
-                dets = self._dedup_por_clave(
-                    self.detector.detectar(o.cargo, o.descripcion or "", o.empresa or ""),
-                    lambda d: d.software,
-                    "software",
-                )
-                if o.softwares:  # oferta ya guardada: borrar primero para no chocar con la restricción única
-                    for x in list(o.softwares):
-                        self.s.delete(x)
-                    o.softwares = []
-                    self.s.flush()
-                o.softwares = [
-                    OfertaSoftware(
-                        software=d.software,
-                        grupo_software=d.grupo,
-                        texto_encontrado=d.texto_encontrado[:255],
-                        carrera=o.carrera,
-                        semestre=o.semestre,
-                        corte=o.corte,
-                    )
-                    for d in dets
-                ]
-                o.num_softwares = len(dets)
-                self._aplicar_habilidades_idiomas(o)
+                self._rellenar_detecciones(o)
                 self.s.flush()
         except IntegrityError as e:
             log.warning("Oferta %s: duplicado residual en detecciones (%s); se omite esta actualización", o.id_oferta, e.orig)
@@ -252,27 +340,22 @@ class Procesador:
         unicas, dup = deduplicar(filas, self.dedup_dias)
         r.duplicados += dup
 
-        # 2) duplicados contra el historial
-        por_clave, por_id = self._existentes({u["clave_dedup"] for u in unicas}, {u["id_oferta"] for u in unicas})
-        nuevas = []
+        # 2) duplicados contra historial + id_oferta único (evita colisión PK / identidad en sesión)
+        por_clave, por_id, por_ancla = self._cargar_historial(unicas)
+        nuevas: list[dict] = []
+        ids_bloque: set[str] = set()
         for u in unicas:
-            candidata = por_id.get(u["id_oferta"])
-            previa = candidata if candidata and es_misma_publicacion_guardada(u, candidata) else None
-            if previa is None and candidata and (candidata.id_fuente or "") == (u.get("id_fuente") or ""):
-                u["id_oferta"] = id_oferta(
-                    u["fuente"],
-                    str(u["id_fuente"]),
-                    self.sufijo + sufijo_id_publicacion_distinta(u),
-                )
-            if previa is None:
-                previa = next(
-                    (e for e in por_clave.get(u["clave_dedup"], []) if es_misma_publicacion_guardada(u, e)),
-                    None,
-                )
-            if previa is None:
-                nuevas.append(u)
+            if self._duplicado_en_historial(u, por_clave, por_ancla, nuevas):
+                r.duplicados += 1
                 continue
-            r.duplicados += 1
+            requiere_sufijo = self._requiere_sufijo_contenido(u, por_ancla, nuevas)
+            asignado = self._id_oferta_unico(u, por_id, ids_bloque, requiere_sufijo)
+            if asignado is None:
+                r.duplicados += 1
+                continue
+            u["id_oferta"] = asignado
+            ids_bloque.add(asignado)
+            nuevas.append(u)
 
         # 3) clasificación: reglas; dudosas → regla de respaldo (sin LLM)
         clasif: dict[str, Clasificacion] = {}
@@ -307,18 +390,27 @@ class Procesador:
                 r.no_relevantes += 1
                 log.debug("Oferta %s no guardada: %s", u["id_oferta"], motivo_cupo)
                 continue
-            o = Oferta(
-                id_oferta=u["id_oferta"], fuente=u["fuente"], url=u["url"], fecha_publicacion=u["fecha_publicacion"],
-                fecha_extraccion=u["fecha_extraccion"], semestre=u["semestre"], corte=u["corte"], cargo=u["cargo"],
-                empresa=u["empresa"] or None, sector=self._sector_oferta(u), ciudad=u["ciudad"], modalidad=u["modalidad"],
-                tipo_oferta=u["tipo_oferta"], nivel_experiencia=u["nivel_experiencia"], carrera=c.carrera_texto[:255],
-                termino_busqueda=(u["termino_busqueda"] or "")[:255], descripcion=u["descripcion"],
-                carrera_principal=c.carreras[0], id_ejecucion=u["id_ejecucion"], id_fuente=u["id_fuente"],
-                clave_dedup=u["clave_dedup"][:600], clasificado_por=c.clasificado_por,
-            )
-            self._aplicar_software(o)
-            self.s.add(o)
-            self.cupos.registrar(u["fuente"], principal)
+            try:
+                with self.s.begin_nested():
+                    o = Oferta(
+                        id_oferta=u["id_oferta"], fuente=u["fuente"], url=u["url"], fecha_publicacion=u["fecha_publicacion"],
+                        fecha_extraccion=u["fecha_extraccion"], semestre=u["semestre"], corte=u["corte"], cargo=u["cargo"],
+                        empresa=u["empresa"] or None, sector=self._sector_oferta(u), ciudad=u["ciudad"], modalidad=u["modalidad"],
+                        tipo_oferta=u["tipo_oferta"], nivel_experiencia=u["nivel_experiencia"], carrera=c.carrera_texto[:255],
+                        termino_busqueda=(u["termino_busqueda"] or "")[:255], descripcion=u["descripcion"],
+                        carrera_principal=c.carreras[0], id_ejecucion=u["id_ejecucion"], id_fuente=u["id_fuente"],
+                        clave_dedup=u["clave_dedup"][:600], clasificado_por=c.clasificado_por,
+                    )
+                    self._rellenar_detecciones(o)
+                    self.s.add(o)
+                    self.cupos.registrar(u["fuente"], principal)
+                    self.s.flush()
+            except IntegrityError:
+                existente = self.s.get(Oferta, u["id_oferta"])
+                if existente and es_misma_publicacion_guardada(u, existente):
+                    r.duplicados += 1
+                    continue
+                raise
             r.guardadas += 1
             guardadas_dicts.append({"id_oferta": o.id_oferta, "descripcion": o.descripcion, "empresa": o.empresa})
 
@@ -375,6 +467,8 @@ class Procesador:
                         r.no_relevantes,
                     )
                     break
+                except IntegrityError as e:
+                    ultimo = e
                 except ERRORES_CONEXION_BD as e:
                     ultimo = e
                 except Exception as e:  # noqa: BLE001

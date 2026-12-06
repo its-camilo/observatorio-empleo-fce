@@ -81,14 +81,29 @@ def contenido_publicacion_coincide(a: dict, b: dict) -> bool:
     return True
 
 
-def sufijo_id_publicacion_distinta(oferta: dict) -> str:
-    """Sufijo estable cuando el mismo id_fuente tiene contenido distinto."""
+def _payload_sufijo_publicacion(oferta: dict, *, variante: int = 0) -> str:
     payload = "|".join(_literal(oferta.get(c)) or "" for c in CAMPOS_CONTENIDO_LITERAL)
     fuente = (oferta.get("fuente") or "").strip()
     if fuente not in FUENTES_SIN_FECHA_EN_DEDUP:
         fp = oferta.get("fecha_publicacion")
         payload += f"|{fp.isoformat() if hasattr(fp, 'isoformat') else fp or ''}"
-    return f"#{hash_texto(payload)[:10]}"
+    if variante:
+        payload += f"|v{variante}"
+    return payload
+
+
+def sufijo_id_publicacion_distinta(oferta: dict, *, variante: int = 0) -> str:
+    """Sufijo estable cuando el mismo id_fuente tiene contenido distinto."""
+    return f"#{hash_texto(_payload_sufijo_publicacion(oferta, variante=variante))[:10]}"
+
+
+def ancla_fuente(oferta: dict) -> tuple[str, str]:
+    return (oferta.get("fuente") or "").strip(), (oferta.get("id_fuente") or "").strip()
+
+
+def otra_publicacion_misma_ancla(oferta: dict, otro: dict) -> bool:
+    """Misma fuente y mismo id_fuente/URL ancla, pero no la misma publicación."""
+    return _misma_ancla_fuente(oferta, otro) and not es_misma_publicacion(oferta, otro)
 
 
 def _misma_ancla_fuente(a: dict, b: dict) -> bool:

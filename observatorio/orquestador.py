@@ -15,6 +15,7 @@ from collections import Counter
 from datetime import date
 
 from sqlalchemy import delete, func, select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from observatorio.db.crudas import (
@@ -736,10 +737,12 @@ def _procesar_con_reintento(s: Session, ejec: Ejecucion, cfg: dict, intentos: in
         try:
             proc.procesar_pendientes()
             return proc
+        except IntegrityError as e:
+            ultimo = e
         except ERRORES_CONEXION_BD as e:
             ultimo = e
         except Exception as e:  # noqa: BLE001
-            if es_error_conexion_bd(e):
+            if es_error_conexion_bd(e) or isinstance(e, IntegrityError):
                 ultimo = e
             else:
                 raise
