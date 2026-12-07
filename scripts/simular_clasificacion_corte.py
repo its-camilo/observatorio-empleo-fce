@@ -32,7 +32,7 @@ def _clasificador(cfg: dict) -> ClasificadorReglas:
         cfg["reglas_carrera"],
         cfg["exclusion_titulo"],
         cfg["carreras"],
-        cfg.get("exclusion_operativa_titulo"),
+        cfg.get("exclusion_operativa_clasificacion") or cfg.get("exclusion_operativa_titulo"),
     )
 
 

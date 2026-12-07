@@ -127,7 +127,7 @@ class Procesador:
             cfg["reglas_carrera"],
             cfg["exclusion_titulo"],
             cfg["carreras"],
-            cfg.get("exclusion_operativa_titulo") or [],
+            cfg.get("exclusion_operativa_clasificacion") or cfg.get("exclusion_operativa_titulo") or [],
         )
         self.dedup_dias = int(cfg["dedup"].get("dias", 7))
         self.alcance = cfg["dedup"].get("alcance", "global")

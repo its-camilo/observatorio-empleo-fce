@@ -160,13 +160,29 @@ POR_DEFECTO: dict[str, dict[str, Any]] = {
     },
     "exclusion_operativa_titulo": {
         "valor": [
+            "auxiliar administrativ", "asistente administrativ", "aprendiz administrativ", "practicante administrativ",
+            "coordinador administrativ", "secretari", "recepcionista", "auxiliar de oficina", "asistente de oficina",
+            "auxiliar general", "digitador", "auxiliar de archivo", "auxiliar de correspondencia", "auxiliar de servicios generales",
+            "auxiliar de gestion documental", "auxiliar de gestión documental", "auxiliar de soporte administrativ",
+            "asistente de archivo", "mensajero", "auxiliar de logistica", "auxiliar de logística", "auxiliar de almacen",
+            "auxiliar de almacén", "auxiliar de inventario", "asistente de gerencia", "asistente de gestion", "asistente de gestión",
+            "auxiliar de servicio al cliente", "auxiliar de servicios al cliente", "asesor comercial", "asesora comercial",
+            "asesor de ventas", "asesora de ventas", "asesor de venta", "cajero", "cajera", "data entry",
+            "auxiliar contable y administrativ", "asistente contable y administrativ",
+            "auxiliar administrativ y contable", "asistente administrativ y contable",
+            "auxiliar administrativa bilingue", "asistente administrativa bilingue", "auxiliar administrativo bilingue",
+            "auxiliar de correspondencia", "operador de call center", "teleoperador", "agente de call center",
+        ],
+        "descripcion": "Purga y valor formativo: cargos operativos de bajo nivel (patrón amplio, independiente de la clasificación RF-06).",
+    },
+    "exclusion_operativa_clasificacion": {
+        "valor": [
             "cajero", "cajera", "data entry", "digitador", "operador de call center", "teleoperador", "agente de call center",
             "mensajero", "domiciliario", "vigilante", "guarda de seguridad", "auxiliar de aseo", "aseo y cafetería", "oficios varios",
             "operario de produccion", "operario de producción", "soldador", "auxiliar de cocina", "mesero", "cocinero", "barista",
             "conductor de bus", "conductor de taxi", "motociclista", "auxiliar de enfermería", "auxiliar de enfermeria",
         ],
-        "descripcion": "Cargos claramente operativos o ajenos a la FCE (sin perfil administrativo/contable/económico). "
-                       "No aplican si el cargo es profesional (analista, contador, economista, etc.).",
+        "descripcion": "Solo RF-06: cargos claramente operativos o ajenos a la FCE. Auxiliar/asistente administrativo puede ser relevante.",
     },
     "requiere_software_o_habilidad": {
         "valor": True,
@@ -222,7 +238,7 @@ def leer_config(s: Session) -> dict[str, Any]:
                     base[k] = {**base[k], **v}
                 else:
                     base[k] = v
-        elif fila.clave in ("reglas_carrera", "exclusion_operativa_titulo"):
+        elif fila.clave in ("reglas_carrera", "exclusion_operativa_clasificacion"):
             continue
         else:
             cfg[fila.clave] = fila.valor
