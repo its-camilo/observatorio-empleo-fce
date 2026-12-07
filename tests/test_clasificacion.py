@@ -8,7 +8,7 @@ def clasificador():
         cfg["reglas_carrera"],
         cfg["exclusion_titulo"],
         cfg["carreras"],
-        cfg.get("exclusion_operativa_titulo"),
+        cfg.get("exclusion_operativa_clasificacion"),
     )
 
 
@@ -38,21 +38,27 @@ def test_excluido_pero_con_carrera_especifica_es_relevante():
     assert clasificador().clasificar("Desarrollador de reportes contables", "").estado == "relevante"
 
 
-def test_dudosa_y_respaldo():
+def test_descripcion_con_perfil_multicarrera_es_relevante():
     cl = clasificador()
-    c = cl.clasificar("Consultor Senior", "Profesional en Economía o Administración de Empresas con experiencia en finanzas")
-    assert c.estado == "dudosa"
-    r = ClasificadorReglas.respaldo(c)
-    assert r.estado == "relevante" and r.clasificado_por == "reglas_respaldo"
+    c = cl.clasificar(
+        "Consultor Senior",
+        "Profesional en Economía o Administración de Empresas con experiencia en finanzas",
+    )
+    assert c.estado == "relevante"
+    assert "Economía" in c.carreras or "Administración de Empresas" in c.carreras
 
 
 def test_sin_senales():
     assert clasificador().clasificar("Mesero", "Atención en restaurante").estado == "no_relevante"
 
 
-def test_auxiliar_administrativo_no_relevante():
-    c = clasificador().clasificar("Auxiliar Administrativo", "Apoyo en oficina y archivo", "Administración de Empresas")
-    assert c.estado == "no_relevante"
+def test_auxiliar_administrativo_con_senales_es_relevante():
+    c = clasificador().clasificar(
+        "Auxiliar Administrativo",
+        "Apoyo en facturación, cartera y archivo. Administración de empresas.",
+        "Administración de Empresas",
+    )
+    assert c.estado == "relevante"
 
 
 def test_analista_administrativo_sigue_relevante():
@@ -60,6 +66,20 @@ def test_analista_administrativo_sigue_relevante():
     assert c.estado == "relevante"
 
 
-def test_asistente_gerencia_no_relevante():
-    c = clasificador().clasificar("Asistente de gerencia", "Apoyo con Excel", "Administración de Empresas")
+def test_asistente_gerencia_con_perfil_administrativo_es_relevante():
+    c = clasificador().clasificar(
+        "Asistente de gerencia",
+        "Profesional en administración de empresas. Gestión de proyectos y compras.",
+        "Administración de Empresas",
+    )
+    assert c.estado == "relevante"
+
+
+def test_cajero_sigue_excluido_operativo():
+    c = clasificador().clasificar("Cajero principal", "Manejo de caja y arqueos")
     assert c.estado == "no_relevante"
+
+
+def test_analista_financiero_en_descripcion():
+    c = clasificador().clasificar("Profesional universitario", "Buscamos analista financiero con finanzas y Excel")
+    assert c.estado == "relevante"

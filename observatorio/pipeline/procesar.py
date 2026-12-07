@@ -72,14 +72,48 @@ class ResultadoProceso:
     guardadas: int = 0
     por_respaldo: int = 0
     excedente_cupo: int = 0
+    sin_cargo: int = 0
+    limpieza_fallida: int = 0
+    no_relevantes_clasificacion: int = 0
+    sin_valor_formativo: int = 0
     no_catalogados: Counter = field(default_factory=Counter)
     originales_nc: dict = field(default_factory=dict)
     ejemplo_nc: dict = field(default_factory=dict)
 
     def sumar(self, otro: "ResultadoProceso") -> None:
-        for k in ("crudas", "fuera_de_colombia", "fuera_de_capital", "fuera_de_ventana", "filtradas_tipo", "filtradas_nivel",
-                  "duplicados", "actualizadas", "no_relevantes", "guardadas", "por_respaldo", "excedente_cupo"):
+        for k in (
+            "crudas",
+            "fuera_de_colombia",
+            "fuera_de_capital",
+            "fuera_de_ventana",
+            "filtradas_tipo",
+            "filtradas_nivel",
+            "duplicados",
+            "actualizadas",
+            "no_relevantes",
+            "guardadas",
+            "por_respaldo",
+            "excedente_cupo",
+            "sin_cargo",
+            "limpieza_fallida",
+            "no_relevantes_clasificacion",
+            "sin_valor_formativo",
+        ):
             setattr(self, k, getattr(self, k) + getattr(otro, k))
+
+    def contabilizadas(self) -> int:
+        return (
+            self.guardadas
+            + self.duplicados
+            + self.no_relevantes
+            + self.fuera_de_colombia
+            + self.fuera_de_capital
+            + self.fuera_de_ventana
+            + self.filtradas_tipo
+            + self.filtradas_nivel
+            + self.sin_cargo
+            + self.limpieza_fallida
+        )
 
 
 class Procesador:
@@ -93,7 +127,7 @@ class Procesador:
             cfg["reglas_carrera"],
             cfg["exclusion_titulo"],
             cfg["carreras"],
-            cfg.get("exclusion_operativa_titulo") or [],
+            cfg.get("exclusion_operativa_clasificacion") or cfg.get("exclusion_operativa_titulo") or [],
         )
         self.dedup_dias = int(cfg["dedup"].get("dias", 7))
         self.alcance = cfg["dedup"].get("alcance", "global")
@@ -315,8 +349,10 @@ class Procesador:
                                      sufijo_id=self.sufijo)
             except Exception as e:  # noqa: BLE001 - una oferta mal formada no detiene el resto
                 log.warning("Oferta cruda %s no se pudo limpiar: %s", c.id, e)
+                r.limpieza_fallida += 1
                 continue
             if not f["cargo"]:
+                r.sin_cargo += 1
                 continue
             if not es_colombia(f["ubicacion_original"]):
                 r.fuera_de_colombia += 1
@@ -372,6 +408,7 @@ class Procesador:
             c = clasif[u["id_oferta"]]
             if c.estado != "relevante" or not c.carreras:
                 r.no_relevantes += 1
+                r.no_relevantes_clasificacion += 1
                 continue
             if self.requiere_formativo and tiene_descripcion_util(u.get("descripcion")):
                 ok, _ = oferta_tiene_valor_formativo(
@@ -382,6 +419,7 @@ class Procesador:
                 )
                 if not ok:
                     r.no_relevantes += 1
+                    r.sin_valor_formativo += 1
                     continue
             principal = c.carreras[0]
             ok_cupo, motivo_cupo = self.cupos.puede_guardar(u["fuente"], principal)
@@ -460,11 +498,26 @@ class Procesador:
                         self.total.ejemplo_nc.setdefault(k, v)
                     con_reintento_conexion(self.s, lambda: commit_extraccion(self.s))
                     log.info(
-                        "Procesadas %d ofertas crudas: %d guardadas, %d duplicadas, %d no relevantes",
+                        "Procesadas %d crudas → %d guardadas, %d duplicadas, %d no relevantes "
+                        "(%d clasificación, %d sin valor formativo, %d cupo); "
+                        "filtros previos: %d fuera Colombia, %d fuera capital, %d ventana, %d tipo, %d nivel, "
+                        "%d sin cargo, %d limpieza; contabilizadas %d/%d",
                         r.crudas,
                         r.guardadas,
                         r.duplicados,
                         r.no_relevantes,
+                        r.no_relevantes_clasificacion,
+                        r.sin_valor_formativo,
+                        r.excedente_cupo,
+                        r.fuera_de_colombia,
+                        r.fuera_de_capital,
+                        r.fuera_de_ventana,
+                        r.filtradas_tipo,
+                        r.filtradas_nivel,
+                        r.sin_cargo,
+                        r.limpieza_fallida,
+                        r.contabilizadas(),
+                        r.crudas,
                     )
                     break
                 except IntegrityError as e:

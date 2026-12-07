@@ -5,9 +5,9 @@ Resultado por oferta:
 - `no_relevante` -> se descarta (no se guarda en `ofertas`).
 - `dudosa`     -> se resuelve con la regla de respaldo (puntaje ≥ 3 por carrera).
 
-Puntaje por carrera = 3 × (palabras fuertes en el título)
-                    + 2 × (carrera mencionada explícitamente en la descripción)
-                    + min(palabras débiles en la descripción, 3)
+Puntaje por carrera = 3 × (palabras fuertes en título o descripción)
+                    + 2 × (mención explícita de la carrera en la descripción)
+                    + min(palabras de la carrera en la descripción, 5)
                     + 1 si el término de búsqueda pertenece a esa carrera.
 """
 from __future__ import annotations
@@ -90,6 +90,19 @@ def titulo_es_cargo_profesional(cargo: str) -> bool:
     return any(_contiene(t, p) for p in _CARGO_PROFESIONAL)
 
 
+def titulo_tiene_palabra_fuerte_especifica(cargo: str, reglas: dict) -> bool:
+    """Palabra de reglas `titulo` en el cargo que no sea solo jerarquía genérica (jefe, gerente, …)."""
+    t = " " + plegar(cargo) + " "
+    genericas = {plegar(g) for g in GENERICAS_TITULO}
+    for r in reglas.values():
+        for w in r.get("titulo", []):
+            if plegar(w.strip()) in genericas:
+                continue
+            if _contiene(t, w):
+                return True
+    return False
+
+
 def titulo_excluido_operativo(cargo: str, patrones: list[str]) -> bool:
     """Cargos operativos de bajo nivel que no deben contarse aunque coincidan con reglas amplias (p. ej. «administrativ»)."""
     if titulo_es_cargo_profesional(cargo):
@@ -120,14 +133,14 @@ class ClasificadorReglas:
         puntos: dict[str, float] = {}
         for c in self.carreras:
             r = self.reglas.get(c, {})
-            hits = [w for w in r.get("titulo", []) if _contiene(t, w)]
+            hits = [w for w in r.get("titulo", []) if _contiene(t, w) or _contiene(" " + d + " ", w)]
             n_tit = len(hits)
             especificas[c] = sum(1 for w in hits if plegar(w.strip()) not in {plegar(g) for g in GENERICAS_TITULO})
             n_exp = sum(1 for p in self.explicitas.get(c, []) if p.search(d))
-            n_desc = sum(1 for w in r.get("descripcion", []) if _contiene(d, w))
+            n_desc = sum(1 for w in r.get("descripcion", []) if _contiene(" " + d + " ", w))
             fuertes[c] = n_tit
-            bonus_termino = 3 if carrera_termino == c else 0
-            puntos[c] = 3 * n_tit + 2 * n_exp + min(n_desc, 3) + bonus_termino
+            bonus_termino = 2 if carrera_termino == c else 0
+            puntos[c] = 3 * n_tit + 2 * n_exp + min(n_desc, 5) + bonus_termino
         self._especificas = especificas
         return fuertes, puntos
 
@@ -141,14 +154,25 @@ class ClasificadorReglas:
         hay_especifica = any(v > 0 for v in self._especificas.values())
         orden = sorted((c for c in self.carreras if puntos[c] > 0), key=lambda c: -puntos[c])
 
+        mejor = max(puntos.values()) if puntos else 0.0
+        d = plegar(descripcion or "")[:6000]
+        senales_desc = any(p.search(d) for pats in self.explicitas.values() for p in pats) or any(
+            _contiene(" " + d + " ", w)
+            for r in self.reglas.values()
+            for w in r.get("descripcion", [])
+        )
         if excluido and not hay_especifica:
-            return Clasificacion("no_relevante", [], puntos, "título fuera de la FCE")
+            salva_titulo = titulo_tiene_palabra_fuerte_especifica(cargo, self.reglas)
+            if not salva_titulo and not (mejor >= 2 and senales_desc):
+                return Clasificacion("no_relevante", [], puntos, "título fuera de la FCE")
         if hay_fuerte:
             principal = orden[0]
-            otras = [c for c in orden[1:] if fuertes[c] > 0 or puntos[c] >= 3]
+            otras = [c for c in orden[1:] if fuertes[c] > 0 or puntos[c] >= 2]
             return Clasificacion("relevante", ([principal] + otras)[:MAX_CARRERAS], puntos, "título")
+        if orden and puntos[orden[0]] >= 2:
+            return Clasificacion("relevante", orden[:MAX_CARRERAS], puntos, "señales en descripción", "reglas_descripcion")
         if not orden:
-            if carrera_termino and puntos.get(carrera_termino, 0) >= 2:
+            if carrera_termino and puntos.get(carrera_termino, 0) >= 1:
                 return Clasificacion(
                     "relevante",
                     [carrera_termino],
@@ -157,8 +181,8 @@ class ClasificadorReglas:
                     "reglas_termino",
                 )
             return Clasificacion("no_relevante", [], puntos, "sin señales de carrera")
-        if carrera_termino and carrera_termino in orden and puntos.get(carrera_termino, 0) >= 2:
-            otras = [x for x in orden if x != carrera_termino and puntos.get(x, 0) >= 3]
+        if carrera_termino and carrera_termino in orden and puntos.get(carrera_termino, 0) >= 1:
+            otras = [x for x in orden if x != carrera_termino and puntos.get(x, 0) >= 2]
             return Clasificacion(
                 "relevante",
                 ([carrera_termino] + otras)[:MAX_CARRERAS],
@@ -166,14 +190,14 @@ class ClasificadorReglas:
                 "término de búsqueda (ambiguo)",
                 "reglas_termino",
             )
-        return Clasificacion("dudosa", orden[:MAX_CARRERAS], puntos, "solo descripción o término")
+        return Clasificacion("dudosa", orden[:MAX_CARRERAS], puntos, "señal débil")
 
     @staticmethod
     def respaldo(c: Clasificacion, carrera_termino: str | None = None) -> Clasificacion:
-        """Regla de respaldo para ofertas dudosas: puntaje ≥ 3 (≥ 2 si coincide el término de búsqueda)."""
+        """Regla de respaldo para ofertas dudosas: puntaje ≥ 2 (≥ 1 si coincide el término de búsqueda)."""
         aceptadas: list[str] = []
         for k in c.carreras:
-            umbral = 2 if carrera_termino and k == carrera_termino else 3
+            umbral = 1 if carrera_termino and k == carrera_termino else 2
             if c.puntajes.get(k, 0) >= umbral:
                 aceptadas.append(k)
         if aceptadas:

@@ -99,31 +99,52 @@ POR_DEFECTO: dict[str, dict[str, Any]] = {
     "reglas_carrera": {
         "valor": {
             "Contaduría Pública": {
-                "titulo": ["contador", "contadora", "contable", "contabilidad", "auditor", "auditora", "auditoría", "auditoria", "revisor fiscal",
-                            "revisoría fiscal", "tributari", "impuestos", "nómina", "nomina", "tesorer", "facturación", "facturacion", "cartera",
-                            "cuentas por pagar", "cuentas por cobrar", "costos", "niif", "accountant", "accounting", "audit", "tax ", "payroll",
-                            "control interno", "contralor", "conciliacion", "conciliación"],
-                "descripcion": ["contaduría pública", "contaduria publica", "contador público", "contador publico", "contaduría", "contaduria",
-                                 "tarjeta profesional de contador", "estados financieros", "niif", "declaraciones tributarias", "conciliaciones bancarias",
-                                 "revisoría fiscal", "medios magnéticos", "exógena", "retención en la fuente", "cierre contable"],
+                "titulo": [
+                    "contador", "contadora", "contable", "contabilidad", "auditor", "auditora", "auditoría", "auditoria", "revisor fiscal",
+                    "revisoría fiscal", "tributari", "impuestos", "nómina", "nomina", "tesorer", "facturación", "facturacion", "cartera",
+                    "cuentas por pagar", "cuentas por cobrar", "costos", "niif", "accountant", "accounting", "audit", "tax ", "payroll",
+                    "control interno", "contralor", "conciliacion", "conciliación", "auxiliar contable", "asistente contable", "bookkeeper",
+                    "fiscal", "iva", "retencion", "retención", "exógena", "exogena", "medio magnético", "bpo contable", "cuentas",
+                ],
+                "descripcion": [
+                    "contaduría pública", "contaduria publica", "contador público", "contador publico", "contaduría", "contaduria",
+                    "tarjeta profesional de contador", "estados financieros", "niif", "ifrs", "declaraciones tributarias", "conciliaciones bancarias",
+                    "revisoría fiscal", "medios magnéticos", "exógena", "retención en la fuente", "cierre contable", "facturación electrónica",
+                    "nómina electrónica", "libro mayor", "puc", "plan único de cuentas", "impuestos", "tributario", "tesorería", "cartera",
+                ],
             },
             "Economía": {
-                "titulo": ["economista", "económic", "economic", "econom", "riesgo", "riesgos", "inversion", "inversión", "financier", "finanzas",
-                            "data analyst", "analista de datos", "analítica", "analitica", "estadístic", "estadistic", "cuantitativ", "pricing", "precios",
-                            "crédito", "credito", "investment", "risk", "financial", "fp&a", "planeación financiera", "planeacion financiera",
-                            "business intelligence", "inteligencia de negocios", "actuari", "mercado de capitales", "investigador", "research"],
-                "descripcion": ["economía", "economia", "economista", "ciencias económicas", "ciencias economicas", "econometría", "econometria",
-                                 "finanzas", "ingeniería financiera", "estadística", "modelos econométricos", "riesgo de crédito", "riesgo de mercado",
-                                 "análisis económico", "analisis economico", "indicadores económicos", "macroeconom"],
+                "titulo": [
+                    "economista", "económic", "economic", "econom", "riesgo", "riesgos", "inversion", "inversión", "financier", "finanzas",
+                    "data analyst", "analista de datos", "analista económico", "analista economico", "analítica", "analitica", "estadístic",
+                    "estadistic", "cuantitativ", "pricing", "precios", "crédito", "credito", "investment", "risk", "financial", "fp&a",
+                    "planeación financiera", "planeacion financiera", "business intelligence", "inteligencia de negocios", "actuari",
+                    "mercado de capitales", "investigador", "research", "banca", "bancario", "seguros", "asegur", "portafolio", "trading",
+                    "valoracion", "valoración", "m&a", "fusiones", "adquisiciones",
+                ],
+                "descripcion": [
+                    "economía", "economia", "economista", "ciencias económicas", "ciencias economicas", "econometría", "econometria",
+                    "finanzas", "ingeniería financiera", "estadística", "modelos econométricos", "riesgo de crédito", "riesgo de mercado",
+                    "análisis económico", "analisis economico", "indicadores económicos", "macroeconom", "microeconom", "banca", "banca de inversión",
+                    "sector financiero", "análisis financiero", "modelación financiera",
+                ],
             },
             "Administración de Empresas": {
-                "titulo": ["administrador", "administradora", "administrativ", "administración", "administracion", "gerente", "gerencia", "coordinador",
-                            "coordinadora", "jefe", "director", "directora", "proyectos", "procesos", "operaciones", "comercial", "compras", "logística",
-                            "logistica", "talento humano", "recursos humanos", "gestión humana", "gestion humana", "mercadeo", "marketing", "calidad",
-                            "planeación", "planeacion", "business analyst", "project manager", "management", "asistente de gerencia", "ejecutivo",
-                            "abastecimiento", "supply", "ventas", "servicio al cliente", "operations", "manager"],
-                "descripcion": ["administración de empresas", "administracion de empresas", "administrador de empresas", "ciencias administrativas",
-                                 "administración", "gestión empresarial", "gestion empresarial", "negocios internacionales", "mercadeo", "ingeniería industrial"],
+                "titulo": [
+                    "administrador", "administradora", "administrativ", "administración", "administracion", "gerente", "gerencia", "coordinador",
+                    "coordinadora", "jefe", "director", "directora", "proyectos", "procesos", "operaciones", "comercial", "compras", "logística",
+                    "logistica", "talento humano", "recursos humanos", "gestión humana", "gestion humana", "mercadeo", "marketing", "calidad",
+                    "planeación", "planeacion", "business analyst", "project manager", "management", "asistente de gerencia", "asistente administrativ",
+                    "auxiliar administrativ", "ejecutivo", "ejecutiva comercial", "abastecimiento", "supply", "ventas", "ventas b2b",
+                    "servicio al cliente", "operations", "manager", "trade marketing", "key account", "cuentas clave", "sourcing", "procurement",
+                    "office manager", "back office", "gestión documental", "servicios generales administrativ",
+                ],
+                "descripcion": [
+                    "administración de empresas", "administracion de empresas", "administrador de empresas", "ciencias administrativas",
+                    "administración", "gestión empresarial", "gestion empresarial", "negocios internacionales", "mercadeo", "ingeniería industrial",
+                    "talento humano", "recursos humanos", "nómina", "contratación", "selección de personal", "logística", "cadena de suministro",
+                    "compras", "abastecimiento", "cartera", "facturación", "gestión de proyectos", "planeación estratégica",
+                ],
             },
         },
         "descripcion": "Palabras que asignan carrera por título (fuerte) y por descripción (débil). Ver documentación técnica.",
@@ -152,8 +173,16 @@ POR_DEFECTO: dict[str, dict[str, Any]] = {
             "auxiliar administrativa bilingue", "asistente administrativa bilingue", "auxiliar administrativo bilingue",
             "auxiliar de correspondencia", "operador de call center", "teleoperador", "agente de call center",
         ],
-        "descripcion": "Cargos administrativos u operativos de bajo nivel que se descartan siempre (incluso si la descripción menciona Excel). "
-                       "No aplican si el cargo es claramente profesional (analista, contador, economista, coordinador financiero, etc.).",
+        "descripcion": "Purga y valor formativo: cargos operativos de bajo nivel (patrón amplio, independiente de la clasificación RF-06).",
+    },
+    "exclusion_operativa_clasificacion": {
+        "valor": [
+            "cajero", "cajera", "data entry", "digitador", "operador de call center", "teleoperador", "agente de call center",
+            "mensajero", "domiciliario", "vigilante", "guarda de seguridad", "auxiliar de aseo", "aseo y cafetería", "oficios varios",
+            "operario de produccion", "operario de producción", "soldador", "auxiliar de cocina", "mesero", "cocinero", "barista",
+            "conductor de bus", "conductor de taxi", "motociclista", "auxiliar de enfermería", "auxiliar de enfermeria",
+        ],
+        "descripcion": "Solo RF-06: cargos claramente operativos o ajenos a la FCE. Auxiliar/asistente administrativo puede ser relevante.",
     },
     "requiere_software_o_habilidad": {
         "valor": True,
@@ -209,6 +238,8 @@ def leer_config(s: Session) -> dict[str, Any]:
                     base[k] = {**base[k], **v}
                 else:
                     base[k] = v
+        elif fila.clave in ("reglas_carrera", "exclusion_operativa_clasificacion"):
+            continue
         else:
             cfg[fila.clave] = fila.valor
     # Migración suave: claves antiguas → objetivo_ofertas_corrida

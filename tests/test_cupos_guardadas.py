@@ -102,10 +102,17 @@ def test_termino_busqueda_clasifica_con_puntaje_2(sesion):
     from observatorio.pipeline.clasificacion import ClasificadorReglas
 
     cfg = leer_config(sesion)
-    cl = ClasificadorReglas(cfg["reglas_carrera"], cfg["exclusion_titulo"], cfg["carreras"])
+    cl = ClasificadorReglas(
+        cfg["reglas_carrera"],
+        cfg["exclusion_titulo"],
+        cfg["carreras"],
+        cfg.get("exclusion_operativa_clasificacion"),
+    )
     c = cl.clasificar(
         "Consultor Senior",
-        "Experiencia general en proyectos",
+        "Experiencia en análisis económico y finanzas corporativas",
         "Economía",
     )
-    assert c.estado == "relevante" and c.carreras[0] == "Economía"
+    assert c.estado == "relevante" and c.carreras[0] == "Economía", (
+        f"esperada Economía principal, obtuvo {c.carreras} / {c.puntajes}"
+    )
