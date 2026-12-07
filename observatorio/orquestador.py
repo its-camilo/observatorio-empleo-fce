@@ -943,7 +943,15 @@ def finalizar(s: Session, ejec: Ejecucion, proc=None) -> None:
             "modo": "reglas_deterministas",
             "dudosas_respaldo": previo.get("dudosas_respaldo", 0) + t.por_respaldo,
             "excedente_cupo": previo.get("excedente_cupo", 0) + t.excedente_cupo,
+            "sin_valor_formativo": previo.get("sin_valor_formativo", 0) + t.sin_valor_formativo,
+            "no_relevantes_clasificacion": previo.get("no_relevantes_clasificacion", 0) + t.no_relevantes_clasificacion,
+            "fuera_de_colombia": previo.get("fuera_de_colombia", 0) + t.fuera_de_colombia,
+            "fuera_de_capital": previo.get("fuera_de_capital", 0) + t.fuera_de_capital,
+            "fuera_de_ventana": previo.get("fuera_de_ventana", 0) + t.fuera_de_ventana,
+            "filtradas_tipo": previo.get("filtradas_tipo", 0) + t.filtradas_tipo,
             "filtradas_nivel": previo.get("filtradas_nivel", 0) + t.filtradas_nivel,
+            "sin_cargo": previo.get("sin_cargo", 0) + t.sin_cargo,
+            "limpieza_fallida": previo.get("limpieza_fallida", 0) + t.limpieza_fallida,
         }
     ejec.duplicados_eliminados = ejec.duplicados_proceso or 0
     ejec.parametros = {**(ejec.parametros or {}), "omitidas_extraccion": omitidas}
