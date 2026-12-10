@@ -135,7 +135,7 @@ class Procesador:
         self.ventana = int(cfg.get("ventana_dias", 30))
         self.tipo = (cfg.get("tipo_oferta") or "ambas").lower()
         self.requiere_formativo = bool(cfg.get("requiere_software_o_habilidad", True))
-        self.solo_capitales = bool(cfg.get("solo_capitales_departamento", True))
+        self.solo_capitales = bool(cfg.get("solo_capitales_departamento", False))
         ne_cfg = (ejec.parametros or {}).get("niveles_experiencia", cfg.get("niveles_experiencia"))
         self._niveles_permitidos = niveles_efectivos(ne_cfg)
         self._mapa_sector_empresa: dict[str, str] | None = None

@@ -11,7 +11,7 @@ from typing import Any
 
 from sqlalchemy.orm import Session
 
-from observatorio.capitales import filtrar_ubicaciones_config, ubicaciones_capitales_defecto
+from observatorio.capitales import asegurar_ubicacion_nacional_indeed, filtrar_ubicaciones_config, ubicaciones_busqueda_defecto
 
 CARRERAS = ["Administración de Empresas", "Contaduría Pública", "Economía"]
 
@@ -37,13 +37,13 @@ POR_DEFECTO: dict[str, dict[str, Any]] = {
         "descripcion": "Porcentaje del objetivo de extracción repartido entre carreras (por término de búsqueda). Debe sumar 100.",
     },
     "ubicaciones": {
-        "valor": ubicaciones_capitales_defecto(),
-        "descripcion": "Capitales departamentales (33 jurisdicciones) a consultar en cada fuente. Vacío en computrabajo = no se consulta en esa fuente.",
+        "valor": ubicaciones_busqueda_defecto(),
+        "descripcion": "Ciudades/regiones a consultar por fuente (capitales + búsqueda nacional en Indeed). "
+                       "Vacío en computrabajo = no se consulta en esa fuente. LinkedIn usa búsqueda regional Colombia.",
     },
     "solo_capitales_departamento": {
-        "valor": True,
-        "descripcion": "Si está activo, solo se guardan ofertas cuya ciudad normalizada sea una capital departamental "
-                       "(o Remoto). «Colombia»/vacío sin capital explícita se descarta. Las corridas usan solo ubicaciones del catálogo de capitales.",
+        "valor": False,
+        "descripcion": "Obsoleto: permanece en false. Se conservan ofertas en cualquier municipio de Colombia (además de Remoto).",
     },
     "ventana_dias": {"valor": 30, "descripcion": "Solo ofertas publicadas en los últimos N días."},
     "tipo_oferta": {"valor": "ambas", "descripcion": "practica, empleo o ambas."},
@@ -238,7 +238,7 @@ def leer_config(s: Session) -> dict[str, Any]:
                     base[k] = {**base[k], **v}
                 else:
                     base[k] = v
-        elif fila.clave in ("reglas_carrera", "exclusion_operativa_clasificacion"):
+        elif fila.clave in ("reglas_carrera", "exclusion_operativa_clasificacion", "solo_capitales_departamento"):
             continue
         else:
             cfg[fila.clave] = fila.valor
@@ -256,6 +256,7 @@ def leer_config(s: Session) -> dict[str, Any]:
         cfg["distribucion_fuentes"] = dict(DISTRIBUCION_FUENTES_DEFECTO)
     if not cfg.get("distribucion_carreras"):
         cfg["distribucion_carreras"] = distribucion_carreras_igualitaria(cfg.get("carreras") or [])
-    solo_cap = bool(cfg.get("solo_capitales_departamento", True))
-    cfg["ubicaciones"] = filtrar_ubicaciones_config(cfg.get("ubicaciones") or [], solo_capitales=solo_cap)
+    cfg["solo_capitales_departamento"] = False
+    ubi = filtrar_ubicaciones_config(cfg.get("ubicaciones") or [], solo_capitales=False)
+    cfg["ubicaciones"] = asegurar_ubicacion_nacional_indeed(ubi)
     return cfg
