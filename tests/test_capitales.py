@@ -11,7 +11,7 @@ from observatorio.capitales import (
     ubicaciones_capitales_defecto,
 )
 from observatorio.db.modelos import Oferta
-from observatorio.mantenimiento import MOTIVO_FUERA_CAPITAL, purgar_por_reglas
+from observatorio.mantenimiento import MOTIVO_FUERA_CAPITAL, motivo_purga_oferta, purgar_por_reglas
 
 
 @pytest.mark.parametrize(
@@ -66,7 +66,44 @@ def test_ubicaciones_defecto_son_32_capitales():
     assert len(nombres) == 32
 
 
-def test_purga_fuera_de_capital(sesion):
+def test_ubicaciones_busqueda_incluye_colombia_indeed():
+    from observatorio.capitales import ubicaciones_busqueda_defecto
+
+    ubi = ubicaciones_busqueda_defecto()
+    assert len(ubi) == len(CAPITALES_DEPARTAMENTALES) + 1
+    assert any(u.get("indeed") == "Colombia" for u in ubi)
+
+
+def test_motivo_purga_fuera_capital_solo_si_flag_activo(detector):
+    assert (
+        motivo_purga_oferta(
+            "Analista",
+            "SAP",
+            "",
+            ciudad="Envigado",
+            patrones=[],
+            detector=detector,
+            requiere_formativo=False,
+            solo_capitales=True,
+        )
+        == MOTIVO_FUERA_CAPITAL
+    )
+    assert (
+        motivo_purga_oferta(
+            "Analista",
+            "SAP",
+            "",
+            ciudad="Envigado",
+            patrones=[],
+            detector=detector,
+            requiere_formativo=False,
+            solo_capitales=False,
+        )
+        is None
+    )
+
+
+def test_purga_fuera_de_capital_deshabilitada(sesion):
     hoy = date.today()
     sesion.add_all(
         [
@@ -94,5 +131,5 @@ def test_purga_fuera_de_capital(sesion):
     )
     sesion.commit()
     res = purgar_por_reglas(sesion, aplicar=False)
-    assert res["por_motivo"].get(MOTIVO_FUERA_CAPITAL, 0) == 1
-    assert res["candidatas_purgables"] >= 1
+    assert res["por_motivo"].get(MOTIVO_FUERA_CAPITAL, 0) == 0
+    assert res["solo_capitales_departamento"] is False

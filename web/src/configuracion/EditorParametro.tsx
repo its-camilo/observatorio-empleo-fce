@@ -47,7 +47,7 @@ const TITULOS: Record<string, string> = {
   carreras: "Carreras",
   fuentes: "Fuentes de ofertas",
   ubicaciones: "Ubicaciones de búsqueda",
-  solo_capitales_departamento: "Solo capitales departamentales",
+  solo_capitales_departamento: "Solo capitales (obsoleto; el sistema usa toda Colombia)",
   ventana_dias: "Ventana de días",
   tipo_oferta: "Tipo de oferta",
   objetivo_ofertas_corrida: "Objetivo de ofertas por corrida",

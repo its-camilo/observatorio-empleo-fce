@@ -204,6 +204,21 @@ def es_capital_departamental(ciudad: str | None, ubicacion_original: str | None 
     return False
 
 
+def ubicaciones_busqueda_defecto() -> list[dict]:
+    """Catálogo por defecto: 33 capitales + consulta nacional en Indeed (LinkedIn ya es regional Colombia)."""
+    return [*ubicaciones_capitales_defecto(), _ubicacion_indeed_colombia()]
+
+
+def _ubicacion_indeed_colombia() -> dict:
+    return {"nombre": "Colombia", "linkedin": "", "indeed": "Colombia", "computrabajo": ""}
+
+
+def asegurar_ubicacion_nacional_indeed(ubicaciones: list[dict]) -> list[dict]:
+    if any((u.get("indeed") or "").strip().lower() == "colombia" for u in ubicaciones):
+        return ubicaciones
+    return [*ubicaciones, _ubicacion_indeed_colombia()]
+
+
 def ubicaciones_capitales_defecto() -> list[dict]:
     """Ubicaciones para scraping: las 33 capitales (sin «Remoto Colombia»)."""
     filas: list[dict] = [

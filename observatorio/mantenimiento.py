@@ -166,7 +166,7 @@ def purgar_por_reglas(
     cfg = config_purga(s)
     patrones = list(cfg.get("exclusion_operativa_titulo") or [])
     requiere = bool(cfg.get("requiere_software_o_habilidad", True))
-    solo_capitales = bool(cfg.get("solo_capitales_departamento", True))
+    solo_capitales = bool(cfg.get("solo_capitales_departamento", False))
     detector = DetectorSoftware.desde_bd(s)
     total_ofertas = s.scalar(select(func.count()).select_from(Oferta)) or 0
     ids, conteos, por_fuente, ejemplos, ejemplos_detalle = _scan_ofertas_por_reglas(
