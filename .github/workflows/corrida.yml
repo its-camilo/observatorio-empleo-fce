@@ -133,10 +133,10 @@ jobs:
           RC=""
           if [ "${{ inputs.fase }}" = "reconsolidar" ]; then RC="--reconsolidar"; fi
           OVERRIDES=""
-          if [ -n "${{ inputs.carreras }}" ]; then OVERRIDES="$OVERRIDES --carreras ${{ inputs.carreras }}"; fi
+          if [ -n "${{ inputs.carreras }}" ]; then OVERRIDES="$OVERRIDES --carreras '${{ inputs.carreras }}'"; fi
           if [ -n "${{ inputs.ventana_dias }}" ]; then OVERRIDES="$OVERRIDES --ventana-dias ${{ inputs.ventana_dias }}"; fi
           if [ -n "${{ inputs.meta_guardadas }}" ]; then OVERRIDES="$OVERRIDES --meta-guardadas ${{ inputs.meta_guardadas }}"; fi
-          if [ -n "${{ inputs.meta_por_carrera }}" ]; then OVERRIDES="$OVERRIDES --meta-por-carrera \"${{ inputs.meta_por_carrera }}\""; fi
+          if [ -n "${{ inputs.meta_por_carrera }}" ]; then OVERRIDES="$OVERRIDES --meta-por-carrera '${{ inputs.meta_por_carrera }}'"; fi
           if [ "${{ inputs.extemporanea }}" = "true" ]; then OVERRIDES="$OVERRIDES --extemporanea"; fi
           python -m observatorio.run preparar --semestre "${{ inputs.semestre }}" --corte "${{ inputs.corte }}" \
             --run-id "${{ inputs.run_id }}" --ejecutado-por "${{ inputs.ejecutado_por || github.actor }}" \
