@@ -124,23 +124,25 @@ jobs:
         env:
           FUENTES_FILTRO: ${{ inputs.fuentes }}
         run: |
-          EXTRA=""
-          if [ "${{ inputs.modo }}" = "prueba" ]; then EXTRA="--prueba"; fi
-          FARG=""
-          if [ -n "$FUENTES_FILTRO" ]; then FARG="--fuentes $FUENTES_FILTRO"; fi
-          SC=""
-          if [ "${{ inputs.fase }}" = "solo_consolidar" ]; then SC="--solo-consolidar"; fi
-          RC=""
-          if [ "${{ inputs.fase }}" = "reconsolidar" ]; then RC="--reconsolidar"; fi
-          OVERRIDES=""
-          if [ -n "${{ inputs.carreras }}" ]; then OVERRIDES="$OVERRIDES --carreras '${{ inputs.carreras }}'"; fi
-          if [ -n "${{ inputs.ventana_dias }}" ]; then OVERRIDES="$OVERRIDES --ventana-dias ${{ inputs.ventana_dias }}"; fi
-          if [ -n "${{ inputs.meta_guardadas }}" ]; then OVERRIDES="$OVERRIDES --meta-guardadas ${{ inputs.meta_guardadas }}"; fi
-          if [ -n "${{ inputs.meta_por_carrera }}" ]; then OVERRIDES="$OVERRIDES --meta-por-carrera '${{ inputs.meta_por_carrera }}'"; fi
-          if [ "${{ inputs.extemporanea }}" = "true" ]; then OVERRIDES="$OVERRIDES --extemporanea"; fi
-          python -m observatorio.run preparar --semestre "${{ inputs.semestre }}" --corte "${{ inputs.corte }}" \
-            --run-id "${{ inputs.run_id }}" --ejecutado-por "${{ inputs.ejecutado_por || github.actor }}" \
-            --github-output "$GITHUB_OUTPUT" $EXTRA $FARG $SC $RC $OVERRIDES
+          set -euo pipefail
+          ARGS=(
+            preparar
+            --semestre "${{ inputs.semestre }}"
+            --corte "${{ inputs.corte }}"
+            --run-id "${{ inputs.run_id }}"
+            --ejecutado-por "${{ inputs.ejecutado_por || github.actor }}"
+            --github-output "$GITHUB_OUTPUT"
+          )
+          if [ "${{ inputs.modo }}" = "prueba" ]; then ARGS+=(--prueba); fi
+          if [ -n "$FUENTES_FILTRO" ]; then ARGS+=(--fuentes "$FUENTES_FILTRO"); fi
+          if [ "${{ inputs.fase }}" = "solo_consolidar" ]; then ARGS+=(--solo-consolidar); fi
+          if [ "${{ inputs.fase }}" = "reconsolidar" ]; then ARGS+=(--reconsolidar); fi
+          if [ -n "${{ inputs.carreras }}" ]; then ARGS+=(--carreras "${{ inputs.carreras }}"); fi
+          if [ -n "${{ inputs.ventana_dias }}" ]; then ARGS+=(--ventana-dias "${{ inputs.ventana_dias }}"); fi
+          if [ -n "${{ inputs.meta_guardadas }}" ]; then ARGS+=(--meta-guardadas "${{ inputs.meta_guardadas }}"); fi
+          if [ -n "${{ inputs.meta_por_carrera }}" ]; then ARGS+=(--meta-por-carrera "${{ inputs.meta_por_carrera }}"); fi
+          if [ "${{ inputs.extemporanea }}" = "true" ]; then ARGS+=(--extemporanea); fi
+          python -m observatorio.run "${ARGS[@]}"
 
   extraer:
     name: Extraer ${{ matrix.fuente }}
