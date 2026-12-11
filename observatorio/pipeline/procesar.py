@@ -141,7 +141,12 @@ class Procesador:
         self._mapa_sector_empresa: dict[str, str] | None = None
         self.total = ResultadoProceso()
         params = ejec.parametros or {}
-        pf, pc, pfc = presupuestos_guardadas(params, cfg)
+        from observatorio.proporciones_finales import ignorar_cupos_por_ajuste
+
+        if ignorar_cupos_por_ajuste(cfg, ejec):
+            pf, pc, pfc = {}, {}, {}
+        else:
+            pf, pc, pfc = presupuestos_guardadas(params, cfg)
         self.cupos = ControlCuposGuardadas(s, ejec.id_ejecucion, pf, pc, pfc)
 
     def _sector_oferta(self, u: dict) -> str | None:
