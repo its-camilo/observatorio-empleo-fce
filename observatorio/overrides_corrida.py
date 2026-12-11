@@ -127,6 +127,19 @@ def cfg_efectiva(cfg: dict, params: dict | None) -> dict:
     if carreras:
         c["carreras"] = list(carreras)
         c["distribucion_carreras"] = distribucion_carreras_igualitaria(carreras)
+    if p.get("extraccion_agresiva") or p.get("extemporanea"):
+        fuentes = c.get("fuentes") or {}
+        caps = {"linkedin": 150, "indeed": 150, "computrabajo": 80}
+        for clave, tope in caps.items():
+            if clave in fuentes:
+                actual = int(fuentes[clave].get("max_por_particion") or 0)
+                fuentes[clave] = {**fuentes[clave], "max_por_particion": max(actual, tope)}
+        if "linkedin" in fuentes:
+            fuentes["linkedin"] = {**fuentes["linkedin"], "terminos_por_consulta": 1}
+        if "computrabajo" in fuentes:
+            pag = int(fuentes["computrabajo"].get("max_paginas") or 0)
+            fuentes["computrabajo"] = {**fuentes["computrabajo"], "max_paginas": max(pag, 5)}
+        c["fuentes"] = fuentes
     return c
 
 

@@ -243,6 +243,8 @@ def preparar(
         ejec.meta_ofertas = objetivo or ejec.meta_ofertas
         log.info("Reanudación %s: se conservan presupuestos congelados (%d particiones existentes)",
                  id_ejecucion, n_particiones)
+        cfg_run_reanud = cfg_efectiva(cfg, params)
+        ampliar_extraccion_en_reanudacion(s, ejec, cfg_run_reanud)
     else:
         objetivo = objetivo_ofertas_corrida(cfg_run, params)
         activas = fuentes_para_corrida(cfg_run, fuentes)
@@ -325,8 +327,6 @@ def crear_particiones(s: Session, ejec: Ejecucion, fuentes: list[str], terminos,
         cupo = presupuesto.get(f)
         con_tope = not mini and not extra_por_carrera and not ronda_cupo_extra and cupo is not None and int(cupo) > 0
         factor = max(1, int((params.get("factor_consultas_corrida") or cfg.get("factor_consultas", FACTOR_CONSULTAS))))
-        if params.get("extraccion_agresiva"):
-            factor = max(factor, 6)
         colas: dict[str, list] = {}
         li_region = DEFAULT_UBICACION_BUSQUEDA
         li_grupo = DEFAULT_TERMINOS_POR_GRUPO
@@ -334,6 +334,10 @@ def crear_particiones(s: Session, ejec: Ejecucion, fuentes: list[str], terminos,
             li_cfg = cfg.get("fuentes", {}).get("linkedin", {})
             li_region = str(li_cfg.get("ubicacion_busqueda") or DEFAULT_UBICACION_BUSQUEDA)
             li_grupo = max(1, int(li_cfg.get("terminos_por_consulta") or DEFAULT_TERMINOS_POR_GRUPO))
+        if params.get("extraccion_agresiva") or params.get("extemporanea"):
+            factor = max(factor, 6)
+            if f == "linkedin":
+                li_grupo = 1
         for carrera, ts in por_carrera.items():
             if carreras is not None and carrera not in carreras:
                 continue
@@ -407,6 +411,68 @@ def crear_particiones(s: Session, ejec: Ejecucion, fuentes: list[str], terminos,
     if max_por_particion:
         ejec.parametros = {**(ejec.parametros or {}), "max_por_particion": max_por_particion}
     s.flush()
+    return n
+
+
+def ampliar_extraccion_en_reanudacion(s: Session, ejec: Ejecucion, cfg: dict) -> int:
+    """Añade consultas (términos ampliados, LinkedIn 1×1) si una fuente agotó el plan y sigue bajo cupo de crudas."""
+    params = ejec.parametros or {}
+    if not (params.get("extemporanea") or params.get("extraccion_agresiva")):
+        return 0
+    if int(params.get("ampliaciones_reanudacion", 0)) >= 3:
+        return 0
+    objetivo = int(params.get("objetivo_ofertas_corrida") or 0)
+    if objetivo and contar_crudas_ejecucion(s, ejec.id_ejecucion) >= objetivo:
+        return 0
+    presu_f = params.get("presupuesto_fuentes") or {}
+    activas = ordenar_fuentes(list(presu_f.keys()))
+    fuentes_ampliar: list[str] = []
+    for f in activas:
+        pendientes = (
+            s.scalar(
+                select(func.count())
+                .select_from(Particion)
+                .where(
+                    Particion.id_ejecucion == ejec.id_ejecucion,
+                    Particion.fuente == f,
+                    Particion.estado == "pendiente",
+                )
+            )
+            or 0
+        )
+        if pendientes > 0:
+            continue
+        cupo = int(presu_f.get(f) or 0)
+        if cupo <= 0:
+            continue
+        hecho = contar_crudas_fuente(s, ejec.id_ejecucion, f)
+        if hecho < int(cupo * 0.85):
+            fuentes_ampliar.append(f)
+    if not fuentes_ampliar:
+        return 0
+    terminos = list(
+        s.scalars(
+            select(TerminoBusqueda)
+            .where(TerminoBusqueda.activo.is_(True), TerminoBusqueda.tipo.in_(["principal", "ampliado"]))
+            .order_by(TerminoBusqueda.tipo, TerminoBusqueda.carrera, TerminoBusqueda.id)
+        )
+    )
+    terminos = filtrar_terminos_por_carrera(terminos, carreras_permitidas(params))
+    if not terminos:
+        return 0
+    n = crear_particiones(s, ejec, fuentes_ampliar, terminos, cfg["ubicaciones"], cfg, mini=False)
+    if n > 0:
+        ejec.parametros = {**params, "ampliaciones_reanudacion": int(params.get("ampliaciones_reanudacion", 0)) + 1}
+        usados = set(ejec.terminos_usados or [])
+        usados |= {f"{t.carrera}: {t.termino}" for t in terminos}
+        ejec.terminos_usados = sorted(usados)
+        log.info(
+            "Reanudación %s: +%d consultas en %s (ampliación %d/3)",
+            ejec.id_ejecucion,
+            n,
+            ", ".join(fuentes_ampliar),
+            ejec.parametros["ampliaciones_reanudacion"],
+        )
     return n
 
 
