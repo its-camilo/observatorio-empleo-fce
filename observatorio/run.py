@@ -30,6 +30,7 @@ ACCIONES = (
     "exportar", "migrar", "semilla", "purga-operativa", "purga-reglas", "cerrar-corrida", "cerrar-colgadas",
     "ajustar-proporciones", "backfill-habilidades", "backfill-sector", "refrescar-agregados",
     "reconsolidar",
+    "fusionar-extemporanea-final",
 )
 
 # Comandos de mantenimiento / export que no requieren id de ejecución de corrida.
@@ -42,6 +43,7 @@ ACCIONES_SIN_RUN_ID = frozenset({
     "backfill-sector",
     "refrescar-agregados",
     "reconsolidar",
+    "fusionar-extemporanea-final",
 })
 
 
@@ -130,7 +132,16 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--carreras", help="Override: carreras separadas por coma (p. ej. Economía)")
     p.add_argument("--ventana-dias", type=int, dest="ventana_dias", help="Override: ventana de publicación en días")
     p.add_argument("--meta-guardadas", type=int, dest="meta_guardadas", help="Meta de ofertas nuevas incluidas (guardadas)")
-    p.add_argument("--extemporanea", action="store_true", help="Corrida extemporánea (no afecta cortes oficiales)")
+    p.add_argument(
+        "--meta-por-carrera",
+        dest="meta_por_carrera",
+        help="Meta por carrera: 'Contaduría Pública:1000,Economía:1000'",
+    )
+    p.add_argument(
+        "--extemporanea",
+        action="store_true",
+        help="Naturaleza extemporánea: la corrida suma al corte indicado (p. ej. final) sin crear corte aparte",
+    )
     p.add_argument("--run-id", dest="run_id")
     p.add_argument("--fuente", help="linkedin | indeed | computrabajo")
     p.add_argument("--fuentes", help="Lista separada por comas para limitar las fuentes")
@@ -197,6 +208,11 @@ def main(argv: list[str] | None = None) -> int:
     from observatorio.overrides_corrida import parse_carreras_csv
 
     carreras_override = parse_carreras_csv(a.carreras) if getattr(a, "carreras", None) else None
+    from observatorio.overrides_corrida import parse_meta_por_carrera_csv
+
+    meta_por_carrera_override = (
+        parse_meta_por_carrera_csv(a.meta_por_carrera) if getattr(a, "meta_por_carrera", None) else None
+    )
 
     with fabrica_sesiones()() as s:
         if a.accion == "semilla":
@@ -224,6 +240,7 @@ def main(argv: list[str] | None = None) -> int:
                 carreras_override=carreras_override,
                 ventana_dias_override=a.ventana_dias,
                 meta_guardadas_override=a.meta_guardadas,
+                meta_por_carrera_override=meta_por_carrera_override,
                 extemporanea=a.extemporanea,
             )
             imprimir_reporte(e)
@@ -252,6 +269,7 @@ def main(argv: list[str] | None = None) -> int:
                 carreras_override=carreras_override,
                 ventana_dias_override=a.ventana_dias,
                 meta_guardadas_override=a.meta_guardadas,
+                meta_por_carrera_override=meta_por_carrera_override,
                 extemporanea=a.extemporanea,
             )
             s.commit()
@@ -389,6 +407,21 @@ def main(argv: list[str] | None = None) -> int:
                 if sem and cor:
                     refrescar_agregados_corte(s, sem, cor)
                 s.commit()
+            return 0
+        if a.accion == "fusionar-extemporanea-final":
+            from observatorio.fusionar_extemporanea import fusionar_extemporanea_en_corte
+
+            informe = fusionar_extemporanea_en_corte(
+                s,
+                id_ejecucion=a.run_id or "2026-II-extemporánea-23423e",
+                semestre=a.semestre or "2026-II",
+                corte_destino=a.corte or "final",
+                id_ejecucion_ancla="2026-II-final-98e7af",
+                dry_run=a.dry_run,
+            )
+            if not a.dry_run:
+                s.commit()
+            print(json.dumps(informe, ensure_ascii=False, indent=2))
             return 0
         if a.accion == "refrescar-agregados":
             from observatorio.agregados import backfill_agregados_existentes, refrescar_agregados_corte

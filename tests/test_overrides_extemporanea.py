@@ -38,7 +38,7 @@ def test_recorte_solo_excedente_de_ejecucion(sesion):
     ej = Ejecucion(
         id_ejecucion="ext-1",
         semestre="2026-II",
-        corte="Extemporánea",
+        corte="Final",
         parametros={"recorte_final_meta_incluidas": 2, "carreras_corrida": ["Economía"]},
     )
     sesion.add(ej)
@@ -50,7 +50,7 @@ def test_recorte_solo_excedente_de_ejecucion(sesion):
                 fecha_publicacion=date(2026, 1, i + 1),
                 fecha_extraccion=date.today(),
                 semestre="2026-II",
-                corte="Extemporánea",
+                corte="Final",
                 cargo=f"Analista {i}",
                 ciudad="Bogotá",
                 modalidad="Presencial",
@@ -98,7 +98,7 @@ def test_recorte_no_baja_si_ya_bajo_meta(sesion):
     ej = Ejecucion(
         id_ejecucion="ext-2",
         semestre="2026-II",
-        corte="Extemporánea",
+        corte="Final",
         parametros={"recorte_final_meta_incluidas": 2000},
     )
     sesion.add(ej)
@@ -108,7 +108,7 @@ def test_recorte_no_baja_si_ya_bajo_meta(sesion):
             fuente="Indeed",
             fecha_extraccion=date.today(),
             semestre="2026-II",
-            corte="Extemporánea",
+            corte="Final",
             cargo="Eco",
             ciudad="Bogotá",
             modalidad="Presencial",

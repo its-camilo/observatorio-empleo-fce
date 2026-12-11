@@ -21,6 +21,7 @@ export type Ejecucion = {
   presupuesto_fuentes?: Record<string, number> | null;
   presupuesto_carreras?: Record<string, number> | null;
   logro_extraccion?: { objetivo?: number; por_fuente?: Record<string, number>; por_carrera?: Record<string, number> } | null;
+  extemporanea?: boolean;
   progreso?: Progreso;
   acciones?: AccionesCorrida;
 };
@@ -199,7 +200,17 @@ export function Reporte({ e }: { e: Ejecucion }) {
     <div className="tarjeta">
       <h2 className="mb-2 font-semibold">Reporte de ejecución</h2>
       <dl className="grid grid-cols-2 gap-x-4 gap-y-1 text-sm md:grid-cols-3">
-        <div><dt className="text-texto-suave">Semestre · corte</dt><dd>{e.semestre} · {e.corte}</dd></div>
+        <div>
+          <dt className="text-texto-suave">Semestre · corte</dt>
+          <dd>
+            {e.semestre} · {e.corte}
+            {e.extemporanea && (
+              <span className="ml-2 rounded bg-amber-100 px-1.5 py-0.5 text-xs font-medium text-amber-900">
+                Extemporánea
+              </span>
+            )}
+          </dd>
+        </div>
         <div><dt className="text-texto-suave">Lanzada por</dt><dd>{e.ejecutado_por} ({e.ejecutor === "github" ? "GitHub Actions" : "CLI local"})</dd></div>
         <div><dt className="text-texto-suave">Fuentes</dt><dd>{e.fuentes}</dd></div>
         <div><dt className="text-texto-suave">Ofertas encontradas</dt><dd>{e.ofertas_encontradas}</dd></div>
@@ -361,6 +372,9 @@ export function ListaEjecuciones() {
               <td>{e.fecha}</td>
               <td>
                 {e.semestre} · {e.corte}
+                {e.extemporanea ? (
+                  <span className="ml-1 rounded bg-amber-100 px-1 text-xs text-amber-900">ext.</span>
+                ) : null}
               </td>
               <td>
                 <EstadoChip estado={e.estado} />

@@ -16,8 +16,18 @@ CORTES = {
 def normalizar_corte(corte: str) -> str:
     c = (corte or "").strip().lower()
     if c not in CORTES:
-        raise ValueError("El corte debe ser inicio, mitad, final o extemporanea")
+        raise ValueError("El corte debe ser inicio, mitad, final o extemporanea (obsoleto)")
     return CORTES[c]
+
+
+def resolver_corte_corrida(corte: str, *, extemporanea: bool = False) -> tuple[str, bool]:
+    """Devuelve (corte oficial, flag extemporánea). La naturaleza extemporánea no crea un corte aparte."""
+    c_norm = normalizar_corte(corte)
+    if c_norm == "Extemporánea":
+        return "Final", True
+    if extemporanea:
+        return c_norm, True
+    return c_norm, False
 
 
 def normalizar_semestre(semestre: str) -> str:

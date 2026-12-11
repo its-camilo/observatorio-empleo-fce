@@ -53,7 +53,7 @@ from observatorio.scraper.linkedin_consultas import (
     serializar_grupo,
 )
 
-from observatorio.normas_corrida import NOMBRES_FUENTE, normalizar_corte, normalizar_semestre
+from observatorio.normas_corrida import NOMBRES_FUENTE, normalizar_semestre, resolver_corte_corrida
 from observatorio.overrides_corrida import (
     carreras_permitidas,
     cfg_efectiva,
@@ -158,15 +158,13 @@ def preparar(
     carreras_override: list[str] | None = None,
     ventana_dias_override: int | None = None,
     meta_guardadas_override: int | None = None,
+    meta_por_carrera_override: dict[str, int] | None = None,
     extemporanea: bool = False,
 ) -> Ejecucion:
     sembrar_todo(s)
     cfg = leer_config(s)
-    semestre, corte = normalizar_semestre(semestre), normalizar_corte(corte)
-    if extemporanea and corte != "Extemporánea":
-        raise ValueError("Corrida extemporánea: use --corte extemporanea")
-    if corte == "Extemporánea" and not extemporanea:
-        extemporanea = True
+    semestre = normalizar_semestre(semestre)
+    corte, extemporanea = resolver_corte_corrida(corte, extemporanea=extemporanea)
     id_ejecucion = id_ejecucion or f"{semestre}-{corte.lower()}-{uuid.uuid4().hex[:6]}"
     ejec = s.get(Ejecucion, id_ejecucion)
     if solo_consolidar or reconsolidar:
@@ -232,6 +230,7 @@ def preparar(
             carreras=carreras_override,
             ventana_dias=ventana_dias_override,
             meta_guardadas=meta_guardadas_override,
+            meta_por_carrera=meta_por_carrera_override,
             extemporanea=extemporanea,
         )
         ejec.parametros = params
@@ -1129,6 +1128,17 @@ def finalizar(s: Session, ejec: Ejecucion, proc=None) -> None:
     objetivo = objetivo_ofertas_corrida(leer_config(s), ejec.parametros)
     if objetivo > 0 and crudas >= objetivo:
         pass  # parada esperada por objetivo de extracción
+    metas_pc = (ejec.parametros or {}).get("meta_por_carrera")
+    if metas_pc and ejec.modo == "completa":
+        faltas = [
+            f"{car}: {por_carrera.get(car, 0)}/{int(meta_c)}"
+            for car, meta_c in metas_pc.items()
+            if por_carrera.get(car, 0) < int(meta_c)
+        ]
+        if faltas:
+            errores.append(
+                "Esta ejecución no alcanzó la meta por carrera (incluidas nuevas): " + "; ".join(faltas)
+            )
     elif ejec.total_corte < (ejec.meta_ofertas or 0) and ejec.modo == "completa" and crudas < objetivo:
         errores.append(f"El corte tiene {ejec.total_corte} ofertas relevantes; no alcanzó la meta de {ejec.meta_ofertas}.")
     presu_f = (ejec.parametros or {}).get("presupuesto_fuentes") or {}
@@ -1338,7 +1348,9 @@ def correr_completa(s: Session, semestre: str, corte: str, id_ejecucion: str | N
                     limite_ubicaciones: int | None = None, max_por_particion: int | None = None,
                     cursos: bool = True, ejecutor: str = "local", paralelo: bool = True,
                     carreras_override: list[str] | None = None, ventana_dias_override: int | None = None,
-                    meta_guardadas_override: int | None = None, extemporanea: bool = False) -> Ejecucion:
+                    meta_guardadas_override: int | None = None,
+                    meta_por_carrera_override: dict[str, int] | None = None,
+                    extemporanea: bool = False) -> Ejecucion:
     """Prepara, extrae todas las fuentes (LinkedIn primero; hebras solo entre fragmentos de una fuente) y consolida."""
     from observatorio.db.sesion import fabrica_sesiones
 
@@ -1357,6 +1369,7 @@ def correr_completa(s: Session, semestre: str, corte: str, id_ejecucion: str | N
         carreras_override=carreras_override,
         ventana_dias_override=ventana_dias_override,
         meta_guardadas_override=meta_guardadas_override,
+        meta_por_carrera_override=meta_por_carrera_override,
         extemporanea=extemporanea,
     )
     ejec.fase = "extrayendo"

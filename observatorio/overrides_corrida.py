@@ -30,6 +30,30 @@ def _normalizar_lista_carreras(carreras: list[str]) -> list[str]:
     return salida
 
 
+def parse_meta_por_carrera_csv(texto: str | None) -> dict[str, int] | None:
+    """Formato: 'Contaduría Pública:1000,Economía:1000' (nombres de carrera FCE)."""
+    if not texto or not str(texto).strip():
+        return None
+    out: dict[str, int] = {}
+    for parte in str(texto).split(","):
+        parte = parte.strip()
+        if not parte:
+            continue
+        if ":" in parte:
+            nombre, valor = parte.split(":", 1)
+        elif "=" in parte:
+            nombre, valor = parte.split("=", 1)
+        else:
+            raise ValueError(f"Meta por carrera inválida: {parte!r} (use Carrera:1000)")
+        nombre = nombre.strip()
+        meta = int(valor.strip())
+        if meta <= 0:
+            continue
+        canon = _normalizar_lista_carreras([nombre])
+        out[canon[0]] = meta
+    return out or None
+
+
 def parse_carreras_csv(texto: str | None) -> list[str] | None:
     if not texto or not str(texto).strip():
         return None
@@ -43,6 +67,7 @@ def fusionar_overrides_parametros(
     carreras: list[str] | None = None,
     ventana_dias: int | None = None,
     meta_guardadas: int | None = None,
+    meta_por_carrera: dict[str, int] | None = None,
     extemporanea: bool = False,
 ) -> dict[str, Any]:
     """Guarda overrides en ejec.parametros (solo claves presentes)."""
@@ -51,7 +76,13 @@ def fusionar_overrides_parametros(
         p["carreras_corrida"] = _normalizar_lista_carreras(carreras)
     if ventana_dias is not None and int(ventana_dias) > 0:
         p["ventana_dias"] = int(ventana_dias)
-    if meta_guardadas is not None and int(meta_guardadas) > 0:
+    if meta_por_carrera:
+        mp = {k: int(v) for k, v in meta_por_carrera.items() if int(v) > 0}
+        if mp:
+            p["meta_por_carrera"] = mp
+            p["recorte_final_meta_por_carrera"] = dict(mp)
+            p["meta_ofertas_guardadas"] = sum(mp.values())
+    elif meta_guardadas is not None and int(meta_guardadas) > 0:
         p["meta_ofertas_guardadas"] = int(meta_guardadas)
     if extemporanea:
         p["extemporanea"] = True
@@ -61,8 +92,12 @@ def fusionar_overrides_parametros(
             "ajuste_proporcion_final",
             {"habilitado": False, "motivo": "corrida_extemporanea"},
         )
-        if meta_guardadas is not None and int(meta_guardadas) > 0:
+        if meta_por_carrera and p.get("meta_ofertas_guardadas"):
+            pass
+        elif meta_guardadas is not None and int(meta_guardadas) > 0:
             p["recorte_final_meta_incluidas"] = int(meta_guardadas)
+        elif p.get("meta_ofertas_guardadas"):
+            p["recorte_final_meta_incluidas"] = int(p["meta_ofertas_guardadas"])
     return p
 
 
