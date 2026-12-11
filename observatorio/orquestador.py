@@ -54,6 +54,14 @@ from observatorio.scraper.linkedin_consultas import (
 )
 
 from observatorio.normas_corrida import NOMBRES_FUENTE, normalizar_corte, normalizar_semestre
+from observatorio.overrides_corrida import (
+    carreras_permitidas,
+    cfg_efectiva,
+    construir_presupuestos_extraccion_agresiva,
+    filtrar_terminos_por_carrera,
+    fusionar_overrides_parametros,
+    ventana_dias_efectiva,
+)
 from observatorio.cupos_guardadas import (
     ajustar_factor_extraccion,
     construir_presupuestos_preparar,
@@ -147,10 +155,18 @@ def preparar(
     ejecutor: str | None = None,
     solo_consolidar: bool = False,
     reconsolidar: bool = False,
+    carreras_override: list[str] | None = None,
+    ventana_dias_override: int | None = None,
+    meta_guardadas_override: int | None = None,
+    extemporanea: bool = False,
 ) -> Ejecucion:
     sembrar_todo(s)
     cfg = leer_config(s)
     semestre, corte = normalizar_semestre(semestre), normalizar_corte(corte)
+    if extemporanea and corte != "Extemporánea":
+        raise ValueError("Corrida extemporánea: use --corte extemporanea")
+    if corte == "Extemporánea" and not extemporanea:
+        extemporanea = True
     id_ejecucion = id_ejecucion or f"{semestre}-{corte.lower()}-{uuid.uuid4().hex[:6]}"
     ejec = s.get(Ejecucion, id_ejecucion)
     if solo_consolidar or reconsolidar:
@@ -210,6 +226,16 @@ def preparar(
         and params.get("presupuesto_fuente_carrera")
         and n_particiones > 0
     )
+    if not presupuesto_congelado:
+        params = fusionar_overrides_parametros(
+            params,
+            carreras=carreras_override,
+            ventana_dias=ventana_dias_override,
+            meta_guardadas=meta_guardadas_override,
+            extemporanea=extemporanea,
+        )
+        ejec.parametros = params
+    cfg_run = cfg_efectiva(cfg, params)
 
     if presupuesto_congelado:
         objetivo = int(params.get("objetivo_ofertas_corrida") or 0)
@@ -218,28 +244,40 @@ def preparar(
         log.info("Reanudación %s: se conservan presupuestos congelados (%d particiones existentes)",
                  id_ejecucion, n_particiones)
     else:
-        objetivo = objetivo_ofertas_corrida(cfg, params)
-        activas = fuentes_para_corrida(cfg, fuentes)
-        meta_guardadas = max(0, int(cfg.get("meta_ofertas") or objetivo or 0))
+        objetivo = objetivo_ofertas_corrida(cfg_run, params)
+        activas = fuentes_para_corrida(cfg_run, fuentes)
+        meta_guardadas = int(params.get("meta_ofertas_guardadas") or 0)
+        if meta_guardadas <= 0:
+            meta_guardadas = max(0, int(cfg_run.get("meta_ofertas") or objetivo or 0))
         if meta_guardadas <= 0:
             meta_guardadas = objetivo
         ejec.meta_ofertas = meta_guardadas
         if meta_guardadas > 0 and activas:
-            ejec.parametros = {**params, **construir_presupuestos_preparar(cfg, meta_guardadas, activas)}
+            if params.get("extraccion_agresiva") or params.get("extemporanea"):
+                presu = construir_presupuestos_extraccion_agresiva(cfg_run, meta_guardadas, activas)
+            else:
+                presu = construir_presupuestos_preparar(cfg_run, meta_guardadas, activas)
+            ejec.parametros = {**params, **presu}
         else:
-            presupuesto = presupuesto_por_fuente(objetivo, activas, cfg) if objetivo > 0 else {}
-            presupuesto_carreras = presupuesto_por_carrera(objetivo, cfg) if objetivo > 0 else {}
+            presupuesto = presupuesto_por_fuente(objetivo, activas, cfg_run) if objetivo > 0 else {}
+            presupuesto_carreras = presupuesto_por_carrera(objetivo, cfg_run) if objetivo > 0 else {}
             ejec.parametros = {
                 **params,
                 "objetivo_ofertas_corrida": objetivo,
                 "presupuesto_fuentes": presupuesto,
                 "presupuesto_carreras": presupuesto_carreras,
-                "presupuesto_fuente_carrera": presupuesto_fuente_carrera(presupuesto, cfg),
-                "niveles_experiencia": normalizar_config_niveles(cfg.get("niveles_experiencia")),
+                "presupuesto_fuente_carrera": presupuesto_fuente_carrera(presupuesto, cfg_run),
+                "niveles_experiencia": normalizar_config_niveles(cfg_run.get("niveles_experiencia")),
             }
         ejec.fuentes = ", ".join(NOMBRES_FUENTE[f] for f in activas)
-        terminos = list(s.scalars(select(TerminoBusqueda).where(TerminoBusqueda.activo.is_(True), TerminoBusqueda.tipo == "principal")
-                                  .order_by(TerminoBusqueda.carrera, TerminoBusqueda.id)))
+        terminos = list(
+            s.scalars(
+                select(TerminoBusqueda)
+                .where(TerminoBusqueda.activo.is_(True), TerminoBusqueda.tipo == "principal")
+                .order_by(TerminoBusqueda.carrera, TerminoBusqueda.id)
+            )
+        )
+        terminos = filtrar_terminos_por_carrera(terminos, carreras_permitidas(ejec.parametros))
         if limite_terminos:
             por_carrera: dict[str, list] = {}
             for t in terminos:
@@ -251,8 +289,10 @@ def preparar(
                         terminos.append(v[i])
                 i += 1
         ejec.terminos_usados = sorted({f"{t.carrera}: {t.termino}" for t in terminos})
-        ubicaciones = cfg["ubicaciones"][:limite_ubicaciones] if limite_ubicaciones else cfg["ubicaciones"]
-        crear_particiones(s, ejec, activas, terminos, ubicaciones, cfg, mini=False, max_por_particion=max_por_particion)
+        ubicaciones = cfg_run["ubicaciones"][:limite_ubicaciones] if limite_ubicaciones else cfg_run["ubicaciones"]
+        crear_particiones(
+            s, ejec, activas, terminos, ubicaciones, cfg_run, mini=False, max_por_particion=max_por_particion
+        )
     s.flush()
     return ejec
 
@@ -284,7 +324,9 @@ def crear_particiones(s: Session, ejec: Ejecucion, fuentes: list[str], terminos,
         max_part_f = int(max_por_particion or cfg["fuentes"].get(f, {}).get("max_por_particion", 100))
         cupo = presupuesto.get(f)
         con_tope = not mini and not extra_por_carrera and not ronda_cupo_extra and cupo is not None and int(cupo) > 0
-        factor = max(1, int(cfg.get("factor_consultas", FACTOR_CONSULTAS)))
+        factor = max(1, int((params.get("factor_consultas_corrida") or cfg.get("factor_consultas", FACTOR_CONSULTAS))))
+        if params.get("extraccion_agresiva"):
+            factor = max(factor, 6)
         colas: dict[str, list] = {}
         li_region = DEFAULT_UBICACION_BUSQUEDA
         li_grupo = DEFAULT_TERMINOS_POR_GRUPO
@@ -437,10 +479,10 @@ def extraer_fuente(
 # ---------------------------------------------------------------------------
 def extraer(s: Session, id_ejecucion: str, fuente: str, fragmento: int = 0, fragmentos: int = 1,
             max_minutos: float | None = None, solo_mini: bool = False, relleno: bool = False) -> dict:
-    cfg = leer_config(s)
     ejec = s.get(Ejecucion, id_ejecucion)
     if ejec is None:
         raise ValueError(f"No existe la ejecución {id_ejecucion}")
+    cfg = cfg_efectiva(leer_config(s), ejec.parametros)
     cfg_f = cfg["fuentes"].get(fuente, {})
     max_part = int((ejec.parametros or {}).get("max_por_particion") or cfg_f.get("max_por_particion", 100))
     extractor = crear_extractor(fuente, cfg_f)
@@ -538,7 +580,7 @@ def extraer(s: Session, id_ejecucion: str, fuente: str, fragmento: int = 0, frag
             carrera=p.carrera,
             remoto=bool(remoto),
             max_resultados=max_res,
-            ventana_dias=int(cfg.get("ventana_dias", 30)),
+            ventana_dias=ventana_dias_efectiva(ejec.parametros, cfg),
             opciones=opciones,
         )
         p.intentos += 1
@@ -824,11 +866,12 @@ def _ronda_extra_cupos_guardadas(s: Session, ejec: Ejecucion, cfg: dict) -> bool
 
 def consolidar(s: Session, id_ejecucion: str, permitir_mini: bool = True) -> Ejecucion:
     from observatorio.pipeline.procesar import ResultadoProceso
+    from observatorio.recorte_meta_corrida import aplicar_recorte_meta_corrida
 
-    cfg = leer_config(s)
     ejec = s.get(Ejecucion, id_ejecucion)
     if ejec is None:
         raise ValueError(f"No existe la ejecución {id_ejecucion}")
+    cfg = cfg_efectiva(leer_config(s), ejec.parametros)
     ejec.fase = "procesando"
     ejec.duplicados_proceso = 0
     ejec.no_relevantes = 0
@@ -854,7 +897,12 @@ def consolidar(s: Session, id_ejecucion: str, permitir_mini: bool = True) -> Eje
                      total, ejec.meta_ofertas)
             ejec.mini_corrida = True
             ejec.fase = "mini_corrida"
-            terminos = list(s.scalars(select(TerminoBusqueda).where(TerminoBusqueda.activo.is_(True), TerminoBusqueda.tipo == "ampliado")))
+            terminos = list(
+                s.scalars(
+                    select(TerminoBusqueda).where(TerminoBusqueda.activo.is_(True), TerminoBusqueda.tipo == "ampliado")
+                )
+            )
+            terminos = filtrar_terminos_por_carrera(terminos, carreras_permitidas(ejec.parametros))
             fuentes = fuentes_para_corrida(cfg, mini_cfg.get("fuentes", ["linkedin", "indeed", "computrabajo"]))
             crear_particiones(s, ejec, fuentes, terminos, cfg["ubicaciones"], cfg, mini=True)
             ejec.terminos_usados = sorted(set(ejec.terminos_usados or []) | {f"{t.carrera}: {t.termino} (ampliado)" for t in terminos})
@@ -882,6 +930,7 @@ def consolidar(s: Session, id_ejecucion: str, permitir_mini: bool = True) -> Eje
         proc.total = acumulado
         proc.guardar_no_catalogados()
         aplicar_tras_consolidar(s, ejec, cfg)
+        aplicar_recorte_meta_corrida(s, ejec)
         from observatorio.agregados import refrescar_agregados_corte
         from observatorio.cache_respuesta import invalidar_caches_analitica
 
@@ -1216,12 +1265,29 @@ def extraer_secuencial(
 def correr_completa(s: Session, semestre: str, corte: str, id_ejecucion: str | None = None, ejecutado_por: str | None = None,
                     modo: str = "completa", fuentes: list[str] | None = None, limite_terminos: int | None = None,
                     limite_ubicaciones: int | None = None, max_por_particion: int | None = None,
-                    cursos: bool = True, ejecutor: str = "local", paralelo: bool = True) -> Ejecucion:
+                    cursos: bool = True, ejecutor: str = "local", paralelo: bool = True,
+                    carreras_override: list[str] | None = None, ventana_dias_override: int | None = None,
+                    meta_guardadas_override: int | None = None, extemporanea: bool = False) -> Ejecucion:
     """Prepara, extrae todas las fuentes (LinkedIn primero; hebras solo entre fragmentos de una fuente) y consolida."""
     from observatorio.db.sesion import fabrica_sesiones
 
-    ejec = preparar(s, semestre, corte, id_ejecucion, ejecutado_por, modo, fuentes, limite_terminos, limite_ubicaciones,
-                    max_por_particion, ejecutor=ejecutor)
+    ejec = preparar(
+        s,
+        semestre,
+        corte,
+        id_ejecucion,
+        ejecutado_por,
+        modo,
+        fuentes,
+        limite_terminos,
+        limite_ubicaciones,
+        max_por_particion,
+        ejecutor=ejecutor,
+        carreras_override=carreras_override,
+        ventana_dias_override=ventana_dias_override,
+        meta_guardadas_override=meta_guardadas_override,
+        extemporanea=extemporanea,
+    )
     ejec.fase = "extrayendo"
     s.commit()
     idx = ejec.id_ejecucion

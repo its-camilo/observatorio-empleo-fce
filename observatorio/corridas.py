@@ -431,4 +431,10 @@ def ejecucion_dict(e: Ejecucion) -> dict:
     d["logro_extraccion"] = params.get("logro_extraccion")
     d["omitidas_extraccion"] = params.get("omitidas_extraccion")
     d["duplicados_proceso"] = e.duplicados_proceso
+    d["extemporanea"] = bool(params.get("extemporanea"))
+    d["carreras_corrida"] = params.get("carreras_corrida")
+    d["ventana_dias_corrida"] = params.get("ventana_dias")
+    d["meta_ofertas_guardadas_corrida"] = params.get("meta_ofertas_guardadas")
+    d["recorte_final"] = params.get("recorte_final")
+    d["objetivo_crudas_holgura"] = params.get("objetivo_crudas_holgura")
     return d

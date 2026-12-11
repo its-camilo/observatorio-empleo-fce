@@ -41,6 +41,7 @@ from observatorio.pipeline.valor_formativo import oferta_tiene_valor_formativo, 
 from observatorio.texto import normalizar_clave
 from observatorio.capitales import es_capital_departamental
 from observatorio.cupos_guardadas import ControlCuposGuardadas, presupuestos_guardadas
+from observatorio.overrides_corrida import carreras_permitidas, ventana_dias_efectiva
 from observatorio.pipeline.nivel_experiencia import nivel_permitido, niveles_efectivos
 from observatorio.pipeline.sector import construir_mapa_sector_por_empresa, inferir_sector_empresa, sector_desde_fuente
 from observatorio.texto import es_colombia, normalizar_clave
@@ -132,18 +133,19 @@ class Procesador:
         self.dedup_dias = int(cfg["dedup"].get("dias", 7))
         self.alcance = cfg["dedup"].get("alcance", "global")
         self.sufijo = "" if self.alcance == "global" else f"@{ejec.semestre}-{ejec.corte}"
-        self.ventana = int(cfg.get("ventana_dias", 30))
+        params = ejec.parametros or {}
+        self.ventana = ventana_dias_efectiva(params, cfg)
+        self._carreras_permitidas = carreras_permitidas(params)
         self.tipo = (cfg.get("tipo_oferta") or "ambas").lower()
         self.requiere_formativo = bool(cfg.get("requiere_software_o_habilidad", True))
         self.solo_capitales = bool(cfg.get("solo_capitales_departamento", False))
-        ne_cfg = (ejec.parametros or {}).get("niveles_experiencia", cfg.get("niveles_experiencia"))
+        ne_cfg = params.get("niveles_experiencia", cfg.get("niveles_experiencia"))
         self._niveles_permitidos = niveles_efectivos(ne_cfg)
         self._mapa_sector_empresa: dict[str, str] | None = None
         self.total = ResultadoProceso()
-        params = ejec.parametros or {}
         from observatorio.proporciones_finales import ignorar_cupos_por_ajuste
 
-        if ignorar_cupos_por_ajuste(cfg, ejec):
+        if params.get("sin_cupo_guardadas_proceso") or ignorar_cupos_por_ajuste(cfg, ejec):
             pf, pc, pfc = {}, {}, {}
         else:
             pf, pc, pfc = presupuestos_guardadas(params, cfg)
@@ -427,6 +429,10 @@ class Procesador:
                     r.sin_valor_formativo += 1
                     continue
             principal = c.carreras[0]
+            if self._carreras_permitidas and principal not in self._carreras_permitidas:
+                r.no_relevantes += 1
+                r.no_relevantes_clasificacion += 1
+                continue
             ok_cupo, motivo_cupo = self.cupos.puede_guardar(u["fuente"], principal)
             if not ok_cupo:
                 r.excedente_cupo += 1

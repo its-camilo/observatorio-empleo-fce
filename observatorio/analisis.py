@@ -13,7 +13,7 @@ from sqlalchemy.orm import Session
 from observatorio.db.modelos import Ejecucion, Oferta, OfertaHabilidad, OfertaIdioma, OfertaSoftware
 from observatorio.filtro_ofertas import oferta_incluida_en_resultados
 
-ORDEN_CORTE = {"Inicio": 1, "Mitad": 2, "Final": 3}
+ORDEN_CORTE = {"Inicio": 1, "Mitad": 2, "Final": 3, "Extemporánea": 9}
 UMBRAL_IGUAL_PP = 0.5  # variación menor a 0,5 puntos porcentuales = "igual"
 ETIQUETA_SIN_DATO = "No especificado"
 

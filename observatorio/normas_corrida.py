@@ -4,13 +4,19 @@ from __future__ import annotations
 import re
 
 NOMBRES_FUENTE = {"linkedin": "LinkedIn", "indeed": "Indeed", "computrabajo": "Computrabajo", "google": "Google Jobs"}
-CORTES = {"inicio": "Inicio", "mitad": "Mitad", "final": "Final"}
+CORTES = {
+    "inicio": "Inicio",
+    "mitad": "Mitad",
+    "final": "Final",
+    "extemporanea": "Extemporánea",
+    "extemporánea": "Extemporánea",
+}
 
 
 def normalizar_corte(corte: str) -> str:
     c = (corte or "").strip().lower()
     if c not in CORTES:
-        raise ValueError("El corte debe ser inicio, mitad o final")
+        raise ValueError("El corte debe ser inicio, mitad, final o extemporanea")
     return CORTES[c]
 
 

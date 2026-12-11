@@ -104,6 +104,11 @@ def imprimir_reporte(e) -> None:
             print(f"  · {c}: meta {meta}, logrado {por_c.get(c, 0)}")
     if e.uso_llm:
         print("Resumen clasificación:", json.dumps(e.uso_llm, ensure_ascii=False))
+    recorte = (e.parametros or {}).get("recorte_final")
+    if recorte:
+        print("Recorte final a meta:", json.dumps(recorte, ensure_ascii=False))
+    if (e.parametros or {}).get("objetivo_crudas_holgura"):
+        print(f"Objetivo crudas (holgura): {(e.parametros or {}).get('objetivo_crudas_holgura')}")
     m, sg = divmod(e.duracion_segundos or 0, 60)
     print(f"Duración: {m // 60} h {m % 60} min {sg} s")
     if e.errores_detalle:
@@ -118,7 +123,14 @@ def main(argv: list[str] | None = None) -> int:
     p = argparse.ArgumentParser(prog="python -m observatorio.run", description="Observatorio de Empleo FCE")
     p.add_argument("accion", nargs="?", default="completa", choices=ACCIONES)
     p.add_argument("--semestre")
-    p.add_argument("--corte", choices=["inicio", "mitad", "final", "Inicio", "Mitad", "Final"])
+    p.add_argument(
+        "--corte",
+        choices=["inicio", "mitad", "final", "extemporanea", "Inicio", "Mitad", "Final", "Extemporánea"],
+    )
+    p.add_argument("--carreras", help="Override: carreras separadas por coma (p. ej. Economía)")
+    p.add_argument("--ventana-dias", type=int, dest="ventana_dias", help="Override: ventana de publicación en días")
+    p.add_argument("--meta-guardadas", type=int, dest="meta_guardadas", help="Meta de ofertas nuevas incluidas (guardadas)")
+    p.add_argument("--extemporanea", action="store_true", help="Corrida extemporánea (no afecta cortes oficiales)")
     p.add_argument("--run-id", dest="run_id")
     p.add_argument("--fuente", help="linkedin | indeed | computrabajo")
     p.add_argument("--fuentes", help="Lista separada por comas para limitar las fuentes")
@@ -182,6 +194,9 @@ def main(argv: list[str] | None = None) -> int:
         a.ubicaciones = a.ubicaciones or 1
         a.max_por_particion = a.max_por_particion or 20
     fuentes = [x.strip() for x in a.fuentes.split(",")] if a.fuentes else None
+    from observatorio.overrides_corrida import parse_carreras_csv
+
+    carreras_override = parse_carreras_csv(a.carreras) if getattr(a, "carreras", None) else None
 
     with fabrica_sesiones()() as s:
         if a.accion == "semilla":
@@ -193,8 +208,24 @@ def main(argv: list[str] | None = None) -> int:
         if a.accion in ("completa", "preparar") and not (a.semestre and a.corte):
             p.error("Indique --semestre (p. ej. 2026-II) y --corte (inicio, mitad o final)")
         if a.accion == "completa":
-            e = orq.correr_completa(s, a.semestre, a.corte, a.run_id, a.ejecutado_por, a.modo, fuentes, a.terminos, a.ubicaciones,
-                                    a.max_por_particion, cursos=not a.sin_cursos, ejecutor="local")
+            e = orq.correr_completa(
+                s,
+                a.semestre,
+                a.corte,
+                a.run_id,
+                a.ejecutado_por,
+                a.modo,
+                fuentes,
+                a.terminos,
+                a.ubicaciones,
+                a.max_por_particion,
+                cursos=not a.sin_cursos,
+                ejecutor="local",
+                carreras_override=carreras_override,
+                ventana_dias_override=a.ventana_dias,
+                meta_guardadas_override=a.meta_guardadas,
+                extemporanea=a.extemporanea,
+            )
             imprimir_reporte(e)
             if os.getenv("GITHUB_ACTIONS") and e.estado != "completada":
                 # Que GitHub Actions muestre lo mismo que el front (aviso amarillo en el resumen del run)
@@ -218,6 +249,10 @@ def main(argv: list[str] | None = None) -> int:
                 ejecutor="github" if os.getenv("GITHUB_ACTIONS") else "local",
                 solo_consolidar=a.solo_consolidar,
                 reconsolidar=a.reconsolidar,
+                carreras_override=carreras_override,
+                ventana_dias_override=a.ventana_dias,
+                meta_guardadas_override=a.meta_guardadas,
+                extemporanea=a.extemporanea,
             )
             s.commit()
             max_m = float(os.getenv("OBSERVATORIO_MAX_MINUTOS_EXTRACCION", "320") or 320)

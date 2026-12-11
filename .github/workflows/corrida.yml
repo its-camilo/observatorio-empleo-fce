@@ -22,7 +22,7 @@ on:
         description: "Corte"
         required: true
         type: choice
-        options: [inicio, mitad, final]
+        options: [inicio, mitad, final, extemporanea]
       run_id:
         description: "Id de ejecución (vacío = nuevo; repetir uno para reanudar)"
         required: false
@@ -65,6 +65,26 @@ on:
         required: false
         type: string
         default: ""
+      carreras:
+        description: "Override por corrida: carreras separadas por coma (p. ej. Economía). Vacío = todas en config"
+        required: false
+        type: string
+        default: ""
+      ventana_dias:
+        description: "Override: solo ofertas publicadas en los últimos N días (p. ej. 300). Vacío = config global"
+        required: false
+        type: string
+        default: ""
+      meta_guardadas:
+        description: "Meta de ofertas nuevas incluidas a conservar tras recorte final (p. ej. 2000). Vacío = config"
+        required: false
+        type: string
+        default: ""
+      extemporanea:
+        description: "Corrida extemporánea (corte extemporanea): extracción holgada y recorte final a meta_guardadas"
+        required: false
+        type: boolean
+        default: false
 
 concurrency:
   group: observatorio-corrida-${{ inputs.semestre }}-${{ inputs.corte }}
@@ -107,9 +127,14 @@ jobs:
           if [ "${{ inputs.fase }}" = "solo_consolidar" ]; then SC="--solo-consolidar"; fi
           RC=""
           if [ "${{ inputs.fase }}" = "reconsolidar" ]; then RC="--reconsolidar"; fi
+          OVERRIDES=""
+          if [ -n "${{ inputs.carreras }}" ]; then OVERRIDES="$OVERRIDES --carreras ${{ inputs.carreras }}"; fi
+          if [ -n "${{ inputs.ventana_dias }}" ]; then OVERRIDES="$OVERRIDES --ventana-dias ${{ inputs.ventana_dias }}"; fi
+          if [ -n "${{ inputs.meta_guardadas }}" ]; then OVERRIDES="$OVERRIDES --meta-guardadas ${{ inputs.meta_guardadas }}"; fi
+          if [ "${{ inputs.extemporanea }}" = "true" ]; then OVERRIDES="$OVERRIDES --extemporanea"; fi
           python -m observatorio.run preparar --semestre "${{ inputs.semestre }}" --corte "${{ inputs.corte }}" \
             --run-id "${{ inputs.run_id }}" --ejecutado-por "${{ inputs.ejecutado_por || github.actor }}" \
-            --github-output "$GITHUB_OUTPUT" $EXTRA $FARG $SC $RC
+            --github-output "$GITHUB_OUTPUT" $EXTRA $FARG $SC $RC $OVERRIDES
 
   extraer:
     name: Extraer ${{ matrix.fuente }}
