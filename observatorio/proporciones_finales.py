@@ -442,33 +442,98 @@ def dentro_tolerancia_carreras_iguales(conteos: dict[str, int], tolerancia_pct: 
     return mx <= mn * (1 + tolerancia_pct / 100.0) + 1e-6
 
 
-def seleccionar_carreras_iguales(
-    scored: list[OfertaScored],
+def capturar_piso_carreras_iguales(s: Session, semestre: str, corte: str) -> dict:
+    """Snapshot de ofertas incluidas del corte (antes de reconsolidar / reproceso)."""
+    ofertas = list(
+        s.scalars(select(Oferta).where(Oferta.semestre == semestre, Oferta.corte == corte))
+    )
+    incl = [o for o in ofertas if o.excluida_resultado_corrida not in (True,)]
+    por_c: dict[str, int] = defaultdict(int)
+    ids: list[str] = []
+    for o in incl:
+        ids.append(o.id_oferta)
+        c = (o.carrera_principal or "").strip()
+        if c:
+            por_c[c] += 1
+    return {
+        "total": len(ids),
+        "conteo_por_carrera": dict(por_c),
+        "id_ofertas": ids,
+        "capturado_en": __import__("datetime").datetime.now(__import__("datetime").UTC).isoformat().replace("+00:00", "Z"),
+    }
+
+
+def _conteos_desde_ids(ofertas: list[Oferta], keep: set[str]) -> dict[str, int]:
+    por_c: dict[str, int] = defaultdict(int)
+    by_id = {o.id_oferta: o for o in ofertas}
+    for oid in keep:
+        o = by_id.get(oid)
+        if not o:
+            continue
+        c = (o.carrera_principal or "").strip()
+        if c:
+            por_c[c] += 1
+    return dict(por_c)
+
+
+def rebalancear_carreras_iguales_solo_agregar(
+    ofertas: list[Oferta],
+    *,
+    piso_ids: set[str],
     carreras: list[str],
     tolerancia_pct: float,
 ) -> set[str]:
-    """Maximiza incluidas con cantidades por carrera ≈ iguales (±tolerancia_pct % entre carreras)."""
-    if not scored:
-        return set()
+    """Equilibra carreras solo agregando candidatas; nunca quita el piso ni inclusiones actuales."""
+    by_id = {o.id_oferta: o for o in ofertas}
+    keep: set[str] = set()
+    for oid in piso_ids:
+        if oid in by_id:
+            keep.add(oid)
+    for o in ofertas:
+        if o.excluida_resultado_corrida not in (True,):
+            keep.add(o.id_oferta)
+
     por_c: dict[str, list[OfertaScored]] = defaultdict(list)
-    for s in scored:
-        if s.carrera:
-            por_c[s.carrera].append(s)
+    for o in ofertas:
+        if o.id_oferta in keep:
+            continue
+        fk = FUENTE_INV.get(o.fuente, (o.fuente or "").lower())
+        cp = (o.carrera_principal or "").strip()
+        if not fk or not cp:
+            continue
+        por_c[cp].append(OfertaScored(o, fk, cp, puntaje_omision(o)))
     for items in por_c.values():
         items.sort(key=lambda x: x.score_sort)
-    orden = [c for c in carreras if por_c.get(c)]
+
+    orden = [c for c in carreras if c in por_c or any((by_id[i].carrera_principal or "").strip() == c for i in keep)]
     if not orden:
-        orden = sorted(por_c.keys())
-    if not orden:
-        return set()
-    m = min(len(por_c[c]) for c in orden)
-    if m <= 0:
-        return set()
-    tope = m if tolerancia_pct <= 0 else int(m * (1 + tolerancia_pct / 100.0) + 1e-9)
-    keep: set[str] = set()
-    for c in orden:
-        for s in por_c[c][: min(len(por_c[c]), tope)]:
-            keep.add(s.oferta.id_oferta)
+        orden = sorted({(o.carrera_principal or "").strip() for o in ofertas if (o.carrera_principal or "").strip()})
+    idx = {c: 0 for c in orden}
+    conteos = _conteos_desde_ids(ofertas, keep)
+
+    def _tiene_candidata(c: str) -> bool:
+        return idx.get(c, 0) < len(por_c.get(c, []))
+
+    while True:
+        for c in orden:
+            conteos.setdefault(c, 0)
+        if dentro_tolerancia_carreras_iguales(conteos, tolerancia_pct):
+            break
+        min_count = min(conteos.get(c, 0) for c in orden)
+        debiles = [c for c in orden if conteos.get(c, 0) == min_count and _tiene_candidata(c)]
+        if debiles:
+            dest = debiles[0]
+        else:
+            m = min_count
+            cap = m if tolerancia_pct <= 0 else int(m * (1 + tolerancia_pct / 100.0) + 0.999)
+            opciones = [c for c in orden if conteos.get(c, 0) < cap and _tiene_candidata(c)]
+            if not opciones:
+                break
+            dest = min(opciones, key=lambda c: conteos.get(c, 0))
+        s = por_c[dest][idx[dest]]
+        idx[dest] += 1
+        keep.add(s.oferta.id_oferta)
+        conteos[dest] = conteos.get(dest, 0) + 1
     return keep
 
 
@@ -549,33 +614,54 @@ def recomputar_ajuste_proporcion(s: Session, ejec: Ejecucion, cfg: dict) -> dict
     else:
         ofertas = list(s.scalars(select(Oferta).where(Oferta.id_ejecucion == ejec.id_ejecucion)))
 
+    carreras_cfg = cfg.get("carreras") or []
+    piso_ids: set[str] = set()
+    piso_meta = params.get("piso_carreras_iguales") or {}
+    if ajuste.modo == MODO_CARRERAS_IGUALES and isinstance(piso_meta.get("id_ofertas"), list):
+        piso_ids = {str(x) for x in piso_meta["id_ofertas"]}
+
     for o in ofertas:
         if o.motivo_exclusion_corrida == MOTIVO_AJUSTE:
             o.excluida_resultado_corrida = False
             o.motivo_exclusion_corrida = None
 
-    activas = [o for o in ofertas if not o.excluida_resultado_corrida]
-    if not activas:
-        return {"aplicado": False, "motivo": "sin_ofertas"}
-
-    scored = _score_ofertas(activas)
-    carreras_cfg = cfg.get("carreras") or []
+    keep_init: set[str] = set()
     if ajuste.modo == MODO_CARRERAS_IGUALES:
-        keep = seleccionar_carreras_iguales(scored, carreras_cfg, ajuste.tolerancia_pct)
+        for o in ofertas:
+            if o.excluida_resultado_corrida not in (True,):
+                keep_init.add(o.id_oferta)
+        keep_init.update(oid for oid in piso_ids if any(x.id_oferta == oid for x in ofertas))
+        keep = rebalancear_carreras_iguales_solo_agregar(
+            ofertas, piso_ids=piso_ids, carreras=carreras_cfg, tolerancia_pct=ajuste.tolerancia_pct
+        )
+        if not keep:
+            return {"aplicado": False, "motivo": "sin_ofertas"}
     else:
+        activas = [o for o in ofertas if not o.excluida_resultado_corrida]
+        if not activas:
+            return {"aplicado": False, "motivo": "sin_ofertas"}
+        scored = _score_ofertas(activas)
         p_src, p_car, p_fc = _pesos_plan(params, cfg)
         keep = seleccionar_por_omision(scored, p_src, p_car, ajuste.delta_pp, p_fc)
 
     omitidas_por_celda: dict[str, int] = {}
     total_omit = 0
-    for o in activas:
+    total_inicial = len(keep_init) if ajuste.modo == MODO_CARRERAS_IGUALES else 0
+    for o in ofertas:
         if o.id_oferta in keep:
+            o.excluida_resultado_corrida = False
+            o.motivo_exclusion_corrida = None
             continue
-        fk = FUENTE_INV.get(o.fuente, o.fuente.lower())
+        if ajuste.modo == MODO_CARRERAS_IGUALES and o.id_oferta in keep_init:
+            continue
+        if o.excluida_resultado_corrida and o.motivo_exclusion_corrida != MOTIVO_AJUSTE:
+            continue
+        fk = FUENTE_INV.get(o.fuente, (o.fuente or "").lower())
         cp = (o.carrera_principal or "").strip()
         o.excluida_resultado_corrida = True
         o.motivo_exclusion_corrida = MOTIVO_AJUSTE
-        total_omit += 1
+        if ajuste.modo != MODO_CARRERAS_IGUALES or o.id_oferta not in keep_init:
+            total_omit += 1
         clave = cp if ajuste.modo == MODO_CARRERAS_IGUALES else f"{NOMBRES_FUENTE.get(fk, fk)} · {cp}"
         omitidas_por_celda[clave] = omitidas_por_celda.get(clave, 0) + 1
 
@@ -586,24 +672,30 @@ def recomputar_ajuste_proporcion(s: Session, ejec: Ejecucion, cfg: dict) -> dict
         "aplicado": True,
         "modo": ajuste.modo,
         "alcance": "corte" if alcance_corte else "ejecucion",
-        "total_disponible": len(activas),
         "total_incluidas": n,
         "omitidas_ajuste": total_omit,
         "omitidas_por_celda": omitidas_por_celda,
         "final_carrera_conteo": {c: por_c.get(c, 0) for c in (carreras_cfg or list(por_c.keys()))},
     }
     if ajuste.modo == MODO_CARRERAS_IGUALES:
+        resumen["total_disponible"] = len(ofertas)
+        resumen["piso_total"] = len(piso_ids)
+        resumen["total_antes_ajuste"] = total_inicial
+        resumen["agregadas_ajuste"] = max(0, n - total_inicial)
         resumen["tolerancia_pct"] = ajuste.tolerancia_pct
         resumen["dentro_tolerancia"] = dentro_tolerancia_carreras_iguales(resumen["final_carrera_conteo"], ajuste.tolerancia_pct)
         log.info(
-            "Ajuste carreras iguales %s · %s: %d incluidas, %d omitidas (±%.1f%%)",
+            "Ajuste carreras iguales %s · %s: %d incluidas (+%d), piso %d, omitidas candidatas %d (±%.1f%%)",
             ejec.semestre,
             ejec.corte,
             n,
+            resumen["agregadas_ajuste"],
+            len(piso_ids),
             total_omit,
             ajuste.tolerancia_pct,
         )
     else:
+        resumen["total_disponible"] = len(activas)
         p_src, p_car, p_fc = _pesos_plan(params, cfg)
         plan_f = {NOMBRES_FUENTE.get(f, f): round(p * 100, 2) for f, p in p_src.items()}
         resumen.update(

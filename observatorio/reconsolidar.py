@@ -225,6 +225,23 @@ def ejecutar_reconsolidacion_corte(
         informe["despues"] = informe["antes"]
         return ancla, informe
 
+    from observatorio.proporciones_finales import MODO_CARRERAS_IGUALES, capturar_piso_carreras_iguales, resolver_ajuste_config
+
+    cfg_pre = leer_config(s)
+    ajuste_ancla = resolver_ajuste_config(cfg_pre, ancla)
+    if ajuste_ancla.modo == MODO_CARRERAS_IGUALES and (not reanudar or not (ancla.parametros or {}).get("piso_carreras_iguales")):
+        piso = capturar_piso_carreras_iguales(s, semestre_n, corte_n)
+        params_ancla = dict(ancla.parametros or {})
+        params_ancla["piso_carreras_iguales"] = piso
+        ancla.parametros = params_ancla
+        s.flush()
+        log.info(
+            "Piso carreras iguales capturado: %d ofertas incluidas (%s)",
+            piso["total"],
+            piso.get("conteo_por_carrera"),
+        )
+        informe["piso_carreras_iguales"] = piso
+
     eliminadas = 0
     crudas_reset = 0
     if reanudar:
