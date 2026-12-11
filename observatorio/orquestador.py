@@ -763,6 +763,11 @@ def extraer(s: Session, id_ejecucion: str, fuente: str, fragmento: int = 0, frag
             log.info("[%s] Objetivo de corrida alcanzado (%d ofertas crudas)", nombre, objetivo)
             break
         if resumen["bloqueada"]:
+            agresiva = bool((ejec.parametros or {}).get("extraccion_agresiva") or (ejec.parametros or {}).get("extemporanea"))
+            if agresiva:
+                log.warning("[%s] Consulta bloqueada; se continúa con las siguientes (modo extemporánea)", nombre)
+                resumen["bloqueada"] = False
+                continue
             log.warning("[%s] Se detiene este fragmento para no insistir; se puede reanudar más tarde", nombre)
             break
     if resumen.get("cupo_fuente_alcanzado") or resumen.get("tope_alcanzado"):
