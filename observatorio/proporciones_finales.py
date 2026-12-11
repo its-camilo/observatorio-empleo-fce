@@ -482,6 +482,7 @@ def rebalancear_carreras_iguales_solo_agregar(
     piso_ids: set[str],
     carreras: list[str],
     tolerancia_pct: float,
+    piso_conteos: dict[str, int] | None = None,
 ) -> set[str]:
     """Equilibra carreras solo agregando candidatas; nunca quita el piso ni inclusiones actuales."""
     by_id = {o.id_oferta: o for o in ofertas}
@@ -510,9 +511,20 @@ def rebalancear_carreras_iguales_solo_agregar(
         orden = sorted({(o.carrera_principal or "").strip() for o in ofertas if (o.carrera_principal or "").strip()})
     idx = {c: 0 for c in orden}
     conteos = _conteos_desde_ids(ofertas, keep)
+    minimos = {c: int((piso_conteos or {}).get(c, 0)) for c in orden}
 
     def _tiene_candidata(c: str) -> bool:
         return idx.get(c, 0) < len(por_c.get(c, []))
+
+    def _sub_piso(c: str) -> bool:
+        return conteos.get(c, 0) < minimos.get(c, 0) and _tiene_candidata(c)
+
+    while any(_sub_piso(c) for c in orden):
+        dest = min((c for c in orden if _sub_piso(c)), key=lambda c: conteos.get(c, 0))
+        s = por_c[dest][idx[dest]]
+        idx[dest] += 1
+        keep.add(s.oferta.id_oferta)
+        conteos[dest] = conteos.get(dest, 0) + 1
 
     while True:
         for c in orden:
@@ -631,8 +643,13 @@ def recomputar_ajuste_proporcion(s: Session, ejec: Ejecucion, cfg: dict) -> dict
             if o.excluida_resultado_corrida not in (True,):
                 keep_init.add(o.id_oferta)
         keep_init.update(oid for oid in piso_ids if any(x.id_oferta == oid for x in ofertas))
+        piso_conteos = piso_meta.get("conteo_por_carrera") if isinstance(piso_meta, dict) else None
         keep = rebalancear_carreras_iguales_solo_agregar(
-            ofertas, piso_ids=piso_ids, carreras=carreras_cfg, tolerancia_pct=ajuste.tolerancia_pct
+            ofertas,
+            piso_ids=piso_ids,
+            carreras=carreras_cfg,
+            tolerancia_pct=ajuste.tolerancia_pct,
+            piso_conteos=piso_conteos if isinstance(piso_conteos, dict) else None,
         )
         if not keep:
             return {"aplicado": False, "motivo": "sin_ofertas"}

@@ -229,9 +229,15 @@ def ejecutar_reconsolidacion_corte(
 
     cfg_pre = leer_config(s)
     ajuste_ancla = resolver_ajuste_config(cfg_pre, ancla)
-    if ajuste_ancla.modo == MODO_CARRERAS_IGUALES and (not reanudar or not (ancla.parametros or {}).get("piso_carreras_iguales")):
+    params_ancla = dict(ancla.parametros or {})
+    piso_prev = params_ancla.get("piso_carreras_iguales")
+    piso_fijado = isinstance(piso_prev, dict) and piso_prev.get("fijado") is True
+    if (
+        ajuste_ancla.modo == MODO_CARRERAS_IGUALES
+        and not piso_fijado
+        and (not reanudar or not piso_prev)
+    ):
         piso = capturar_piso_carreras_iguales(s, semestre_n, corte_n)
-        params_ancla = dict(ancla.parametros or {})
         params_ancla["piso_carreras_iguales"] = piso
         ancla.parametros = params_ancla
         s.flush()
