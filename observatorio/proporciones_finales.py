@@ -19,7 +19,18 @@ from observatorio.normas_corrida import NOMBRES_FUENTE
 log = logging.getLogger("observatorio.proporciones")
 
 MOTIVO_AJUSTE = "ajuste_proporcion"
+MODO_PRESUPUESTO = "presupuesto"
+MODO_CARRERAS_IGUALES = "carreras_iguales"
 _PESO_CLASIF = {"reglas": 0, "reglas_termino": 1, "reglas_respaldo": 2, "llm": 3}
+
+
+@dataclass(frozen=True)
+class AjusteConfig:
+    habilitado: bool
+    modo: str
+    delta_pp: float
+    tolerancia_pct: float
+    ignorar_fuentes: bool
 
 
 @dataclass
@@ -30,18 +41,39 @@ class OfertaScored:
     score_sort: tuple
 
 
+def _raw_ajuste(cfg: dict, ejec: Ejecucion | None) -> dict:
+    raw = dict(cfg.get("ajuste_proporcion_final") or {})
+    if ejec is not None:
+        over = (ejec.parametros or {}).get("ajuste_proporcion_final")
+        if isinstance(over, dict):
+            raw = {**raw, **over}
+    return raw
+
+
+def resolver_ajuste_config(cfg: dict, ejec: Ejecucion | None = None) -> AjusteConfig:
+    raw = _raw_ajuste(cfg, ejec)
+    if not raw.get("habilitado", True):
+        return AjusteConfig(False, MODO_PRESUPUESTO, 5.0, 5.0, False)
+    modo = str(raw.get("modo") or MODO_PRESUPUESTO)
+    if modo not in (MODO_PRESUPUESTO, MODO_CARRERAS_IGUALES):
+        modo = MODO_PRESUPUESTO
+    return AjusteConfig(
+        habilitado=True,
+        modo=modo,
+        delta_pp=float(raw.get("tolerancia_proporcion_pp", 5)),
+        tolerancia_pct=float(raw.get("tolerancia_pct", 5)),
+        ignorar_fuentes=bool(raw.get("ignorar_fuentes")),
+    )
+
+
+def ignorar_cupos_por_ajuste(cfg: dict, ejec: Ejecucion) -> bool:
+    a = resolver_ajuste_config(cfg, ejec)
+    return a.habilitado and a.modo == MODO_CARRERAS_IGUALES and a.ignorar_fuentes
+
+
 def _config_ajuste(cfg: dict) -> tuple[bool, float]:
-    raw = cfg.get("ajuste_proporcion_final") or {}
-    if isinstance(raw, dict):
-        if not raw.get("habilitado", True):
-            return False, 0.0
-        return True, float(raw.get("tolerancia_proporcion_pp", 5))
-    tol = cfg.get("tolerancia_proporcion_pp")
-    if tol is None:
-        return True, 5.0
-    if tol is False or (isinstance(tol, (int, float)) and float(tol) <= 0):
-        return False, 0.0
-    return True, float(tol)
+    a = resolver_ajuste_config(cfg, None)
+    return a.habilitado, a.delta_pp
 
 
 def _pesos_plan(params: dict, cfg: dict) -> tuple[dict[str, float], dict[str, float], dict[tuple[str, str], float]]:
@@ -400,6 +432,46 @@ def _mejor_esfuerzo_desviacion(
     return mejor[2] if mejor else {k: 0 for k in av_fc}
 
 
+def dentro_tolerancia_carreras_iguales(conteos: dict[str, int], tolerancia_pct: float) -> bool:
+    vals = [int(v) for v in conteos.values() if v > 0]
+    if len(vals) <= 1:
+        return True
+    mn, mx = min(vals), max(vals)
+    if mn <= 0:
+        return mx <= 0
+    return mx <= mn * (1 + tolerancia_pct / 100.0) + 1e-6
+
+
+def seleccionar_carreras_iguales(
+    scored: list[OfertaScored],
+    carreras: list[str],
+    tolerancia_pct: float,
+) -> set[str]:
+    """Maximiza incluidas con cantidades por carrera ≈ iguales (±tolerancia_pct % entre carreras)."""
+    if not scored:
+        return set()
+    por_c: dict[str, list[OfertaScored]] = defaultdict(list)
+    for s in scored:
+        if s.carrera:
+            por_c[s.carrera].append(s)
+    for items in por_c.values():
+        items.sort(key=lambda x: x.score_sort)
+    orden = [c for c in carreras if por_c.get(c)]
+    if not orden:
+        orden = sorted(por_c.keys())
+    if not orden:
+        return set()
+    m = min(len(por_c[c]) for c in orden)
+    if m <= 0:
+        return set()
+    tope = m if tolerancia_pct <= 0 else int(m * (1 + tolerancia_pct / 100.0) + 1e-9)
+    keep: set[str] = set()
+    for c in orden:
+        for s in por_c[c][: min(len(por_c[c]), tope)]:
+            keep.add(s.oferta.id_oferta)
+    return keep
+
+
 def seleccionar_por_omision(
     scored: list[OfertaScored],
     p_src: dict[str, float],
@@ -462,14 +534,21 @@ def factible_total(
 
 
 def recomputar_ajuste_proporcion(s: Session, ejec: Ejecucion, cfg: dict) -> dict:
-    habilitado, delta_pp = _config_ajuste(cfg)
+    ajuste = resolver_ajuste_config(cfg, ejec)
     params = ejec.parametros or {}
-    if not habilitado:
+    if not ajuste.habilitado:
         return {"aplicado": False, "motivo": "deshabilitado"}
     if getattr(ejec, "modo", None) == "prueba":
         return {"aplicado": False, "motivo": "modo_prueba"}
 
-    ofertas = list(s.scalars(select(Oferta).where(Oferta.id_ejecucion == ejec.id_ejecucion)))
+    alcance_corte = ajuste.modo == MODO_CARRERAS_IGUALES
+    if alcance_corte:
+        ofertas = list(
+            s.scalars(select(Oferta).where(Oferta.semestre == ejec.semestre, Oferta.corte == ejec.corte))
+        )
+    else:
+        ofertas = list(s.scalars(select(Oferta).where(Oferta.id_ejecucion == ejec.id_ejecucion)))
+
     for o in ofertas:
         if o.motivo_exclusion_corrida == MOTIVO_AJUSTE:
             o.excluida_resultado_corrida = False
@@ -479,9 +558,13 @@ def recomputar_ajuste_proporcion(s: Session, ejec: Ejecucion, cfg: dict) -> dict
     if not activas:
         return {"aplicado": False, "motivo": "sin_ofertas"}
 
-    p_src, p_car, p_fc = _pesos_plan(params, cfg)
     scored = _score_ofertas(activas)
-    keep = seleccionar_por_omision(scored, p_src, p_car, delta_pp, p_fc)
+    carreras_cfg = cfg.get("carreras") or []
+    if ajuste.modo == MODO_CARRERAS_IGUALES:
+        keep = seleccionar_carreras_iguales(scored, carreras_cfg, ajuste.tolerancia_pct)
+    else:
+        p_src, p_car, p_fc = _pesos_plan(params, cfg)
+        keep = seleccionar_por_omision(scored, p_src, p_car, ajuste.delta_pp, p_fc)
 
     omitidas_por_celda: dict[str, int] = {}
     total_omit = 0
@@ -493,33 +576,53 @@ def recomputar_ajuste_proporcion(s: Session, ejec: Ejecucion, cfg: dict) -> dict
         o.excluida_resultado_corrida = True
         o.motivo_exclusion_corrida = MOTIVO_AJUSTE
         total_omit += 1
-        clave = f"{NOMBRES_FUENTE.get(fk, fk)} · {cp}"
+        clave = cp if ajuste.modo == MODO_CARRERAS_IGUALES else f"{NOMBRES_FUENTE.get(fk, fk)} · {cp}"
         omitidas_por_celda[clave] = omitidas_por_celda.get(clave, 0) + 1
 
     incluidas = [o for o in ofertas if not o.excluida_resultado_corrida]
     por_f, por_c = _contadores(_score_ofertas(incluidas))
     n = len(incluidas)
-    plan_f = {NOMBRES_FUENTE.get(f, f): round(p * 100, 2) for f, p in p_src.items()}
-    resumen = {
+    resumen: dict = {
         "aplicado": True,
-        "tolerancia_pp": delta_pp,
+        "modo": ajuste.modo,
+        "alcance": "corte" if alcance_corte else "ejecucion",
         "total_disponible": len(activas),
         "total_incluidas": n,
         "omitidas_ajuste": total_omit,
         "omitidas_por_celda": omitidas_por_celda,
-        "plan_fuente_pct": plan_f,
-        "plan_carrera_pct": {k: round(v * 100, 2) for k, v in p_car.items()},
-        "final_fuente_pct": {NOMBRES_FUENTE.get(f, f): round(_pct(por_f.get(f, 0), n), 2) for f in p_src},
-        "final_carrera_pct": {c: round(_pct(por_c.get(c, 0), n), 2) for c in p_car},
-        "dentro_tolerancia": dentro_tolerancia(por_f, por_c, n, p_src, p_car, delta_pp),
+        "final_carrera_conteo": {c: por_c.get(c, 0) for c in (carreras_cfg or list(por_c.keys()))},
     }
-    log.info(
-        "Ajuste proporción %s: %d incluidas, %d omitidas (±%.1f pp)",
-        ejec.id_ejecucion,
-        n,
-        total_omit,
-        delta_pp,
-    )
+    if ajuste.modo == MODO_CARRERAS_IGUALES:
+        resumen["tolerancia_pct"] = ajuste.tolerancia_pct
+        resumen["dentro_tolerancia"] = dentro_tolerancia_carreras_iguales(resumen["final_carrera_conteo"], ajuste.tolerancia_pct)
+        log.info(
+            "Ajuste carreras iguales %s · %s: %d incluidas, %d omitidas (±%.1f%%)",
+            ejec.semestre,
+            ejec.corte,
+            n,
+            total_omit,
+            ajuste.tolerancia_pct,
+        )
+    else:
+        p_src, p_car, p_fc = _pesos_plan(params, cfg)
+        plan_f = {NOMBRES_FUENTE.get(f, f): round(p * 100, 2) for f, p in p_src.items()}
+        resumen.update(
+            {
+                "tolerancia_pp": ajuste.delta_pp,
+                "plan_fuente_pct": plan_f,
+                "plan_carrera_pct": {k: round(v * 100, 2) for k, v in p_car.items()},
+                "final_fuente_pct": {NOMBRES_FUENTE.get(f, f): round(_pct(por_f.get(f, 0), n), 2) for f in p_src},
+                "final_carrera_pct": {c: round(_pct(por_c.get(c, 0), n), 2) for c in p_car},
+                "dentro_tolerancia": dentro_tolerancia(por_f, por_c, n, p_src, p_car, ajuste.delta_pp),
+            }
+        )
+        log.info(
+            "Ajuste proporción %s: %d incluidas, %d omitidas (±%.1f pp)",
+            ejec.id_ejecucion,
+            n,
+            total_omit,
+            ajuste.delta_pp,
+        )
     return resumen
 
 

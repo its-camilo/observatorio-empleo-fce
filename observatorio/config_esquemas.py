@@ -157,7 +157,10 @@ class MiniCorridaValor(BaseModel):
 
 class AjusteProporcionValor(BaseModel):
     habilitado: bool
-    tolerancia_proporcion_pp: int = Field(ge=0, le=50)
+    tolerancia_proporcion_pp: int = Field(ge=0, le=50, default=5)
+    modo: Literal["presupuesto", "carreras_iguales"] = "presupuesto"
+    tolerancia_pct: float = Field(ge=0, le=50, default=5)
+    ignorar_fuentes: bool = False
 
 
 class RondaExtraCuposValor(BaseModel):

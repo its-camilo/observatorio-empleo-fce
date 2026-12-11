@@ -78,10 +78,16 @@ POR_DEFECTO: dict[str, dict[str, Any]] = {
         "descripcion": "Multiplicador del presupuesto de crudas vs. metas de ofertas guardadas (conversiones bajas).",
     },
     "ajuste_proporcion_final": {
-        "valor": {"habilitado": True, "tolerancia_proporcion_pp": 5},
-        "descripcion": "Tras consolidar, omite ofertas sobre-representadas (sin borrar) hasta que las "
-                       "proporciones finales por fuente y carrera queden dentro de ±tolerancia_proporcion_pp "
-                       "respecto al presupuesto de guardadas.",
+        "valor": {
+            "habilitado": True,
+            "tolerancia_proporcion_pp": 5,
+            "modo": "presupuesto",
+            "tolerancia_pct": 5,
+            "ignorar_fuentes": False,
+        },
+        "descripcion": "Tras consolidar, omite ofertas sobre-representadas (sin borrar). modo=presupuesto: "
+                       "±tolerancia_proporcion_pp vs. plan fuente/carrera. modo=carreras_iguales: equilibra solo "
+                       "las carreras (±tolerancia_pct % entre cantidades); ignorar_fuentes desactiva cupos en procesamiento.",
     },
     "ronda_extra_cupos": {
         "valor": {
