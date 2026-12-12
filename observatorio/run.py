@@ -380,26 +380,29 @@ def main(argv: list[str] | None = None) -> int:
             return 0
         if a.accion == "exportar":
             from observatorio.exportar import a_excel
+            from observatorio.normas_corrida import normalizar_corte, normalizar_semestre
 
-            sem = orq.normalizar_semestre(a.semestre) if a.semestre else None
-            cor = orq.normalizar_corte(a.corte) if a.corte else None
+            sem = normalizar_semestre(a.semestre) if a.semestre else None
+            cor = normalizar_corte(a.corte) if a.corte else None
             with open(a.salida, "wb") as f:
                 f.write(a_excel(s, sem, cor))
             print(f"Archivo guardado: {a.salida}")
             return 0
         if a.accion == "backfill-habilidades":
             from observatorio.pipeline.backfill_habilidades import backfill_habilidades_idiomas
+            from observatorio.normas_corrida import normalizar_corte, normalizar_semestre
 
-            sem = orq.normalizar_semestre(a.semestre) if a.semestre else None
-            cor = orq.normalizar_corte(a.corte) if a.corte else None
+            sem = normalizar_semestre(a.semestre) if a.semestre else None
+            cor = normalizar_corte(a.corte) if a.corte else None
             print(json.dumps(backfill_habilidades_idiomas(s, sem, cor, a.limite), ensure_ascii=False))
             s.commit()
             return 0
         if a.accion == "backfill-sector":
             from observatorio.pipeline.sector import backfill_sectores
+            from observatorio.normas_corrida import normalizar_corte, normalizar_semestre
 
-            sem = orq.normalizar_semestre(a.semestre) if a.semestre else None
-            cor = orq.normalizar_corte(a.corte) if a.corte else None
+            sem = normalizar_semestre(a.semestre) if a.semestre else None
+            cor = normalizar_corte(a.corte) if a.corte else None
             print(json.dumps(backfill_sectores(s, sem, cor, a.limite, aplicar=a.aplicar), ensure_ascii=False))
             if a.aplicar:
                 from observatorio.agregados import refrescar_agregados_corte
@@ -425,10 +428,11 @@ def main(argv: list[str] | None = None) -> int:
             return 0
         if a.accion == "refrescar-agregados":
             from observatorio.agregados import backfill_agregados_existentes, refrescar_agregados_corte
+            from observatorio.normas_corrida import normalizar_corte, normalizar_semestre
 
             if a.semestre and a.corte:
-                sem = orq.normalizar_semestre(a.semestre)
-                cor = orq.normalizar_corte(a.corte)
+                sem = normalizar_semestre(a.semestre)
+                cor = normalizar_corte(a.corte)
                 out = [refrescar_agregados_corte(s, sem, cor)]
             else:
                 out = backfill_agregados_existentes(s)
