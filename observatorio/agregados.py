@@ -57,7 +57,7 @@ def _refrescar_conteos_corte(s: Session, semestre: str, corte: str) -> None:
             ConteoOfertasCorte.corte == corte,
         )
     )
-    totales = analisis._ofertas_por_carrera(s, semestre, corte)
+    totales = analisis.ofertas_por_carrera_principal(s, semestre, corte)
     for carrera, total in totales.items():
         s.add(
             ConteoOfertasCorte(

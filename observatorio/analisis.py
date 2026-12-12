@@ -64,6 +64,31 @@ def _ofertas_por_carrera(s: Session, semestre: str, corte: str) -> Counter:
     return c
 
 
+def ofertas_por_carrera_principal(s: Session, semestre: str, corte: str) -> Counter:
+    """Ofertas incluidas por carrera principal: cada oferta cuenta una sola vez (suma = total del corte)."""
+    c: Counter = Counter()
+    for car, n in s.execute(
+        select(Oferta.carrera_principal, func.count())
+        .where(
+            Oferta.semestre == semestre,
+            Oferta.corte == corte,
+            oferta_incluida_en_resultados(),
+        )
+        .group_by(Oferta.carrera_principal)
+    ):
+        if car and str(car).strip():
+            c[str(car).strip()] += int(n)
+    c["Todas"] = (
+        s.scalar(
+            select(func.count())
+            .select_from(Oferta)
+            .where(Oferta.semestre == semestre, Oferta.corte == corte, oferta_incluida_en_resultados())
+        )
+        or 0
+    )
+    return c
+
+
 def _software_por_carrera(s: Session, semestre: str, corte: str) -> tuple[dict, dict]:
     conteo: dict[str, Counter] = defaultdict(Counter)
     grupos: dict[str, str] = {}
@@ -152,7 +177,7 @@ def _meta_corte(s: Session, semestre: str, corte: str) -> dict:
     tot = _ofertas_por_carrera(s, semestre, corte)
     ejs = list(s.scalars(select(Ejecucion).where(Ejecucion.semestre == semestre, Ejecucion.corte == corte)))
     fuentes = sorted({f.strip() for e in ejs for f in (e.fuentes or "").split(",") if f.strip()})
-    return {"total_ofertas": tot.get("Todas", 0), "ofertas_por_carrera": {k: v for k, v in tot.items() if k != "Todas"},
+    return {"total_ofertas": tot.get("Todas", 0), "ofertas_por_carrera": {k: v for k, v in ofertas_por_carrera_principal(s, semestre, corte).items() if k != "Todas"},
             "fuentes": fuentes, "ejecuciones": [e.id_ejecucion for e in ejs]}
 
 
@@ -235,7 +260,7 @@ def resumen_corte(s: Session, semestre: str, corte: str, *, para_dashboard: bool
     top = top_softwares_corte(s, semestre, corte, 10) if para_dashboard else ranking(s, semestre, corte, None, con_variacion=False)[:10]
     salida = {
         "semestre": semestre, "corte": corte, "total_ofertas": total, "ofertas_con_software": con_sw,
-        "por_fuente": agrupar(Oferta.fuente), "por_carrera": {k: v for k, v in _ofertas_por_carrera(s, semestre, corte).items() if k != "Todas"},
+        "por_fuente": agrupar(Oferta.fuente), "por_carrera": {k: v for k, v in ofertas_por_carrera_principal(s, semestre, corte).items() if k != "Todas"},
         "por_tipo_oferta": agrupar(Oferta.tipo_oferta),
         "por_modalidad": agrupar(Oferta.modalidad),
         "top_softwares": top,
