@@ -11,6 +11,8 @@ jobs:
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: main
       - uses: actions/setup-python@v5
         with:
           python-version: "3.11"
@@ -18,7 +20,7 @@ jobs:
           cache-dependency-path: requirements-scraper.txt
       - run: pip install -r requirements-scraper.txt
       - name: Refrescar agregados del corte
-        run: python -m observatorio.run refrescar-agregados --semestre "2026-II" --corte "final"
+        run: python -m observatorio.run refrescar-agregados
       - name: Exportar Excel
         run: python -m observatorio.run exportar --semestre "2026-II" --corte "final" --salida "observatorio_2026-II_final.xlsx"
       - uses: actions/upload-artifact@v4
@@ -28,3 +30,4 @@ jobs:
           retention-days: 7
 # re-export tras depuración de idénticas
 # re-export cierre semestre
+# refresco con conteo por carrera principal
